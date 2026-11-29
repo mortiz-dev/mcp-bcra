@@ -378,13 +378,32 @@ describe("MCP 2026-07-28 protocol", () => {
 
     const comparePrompt = await client.getPrompt({
       name: "comparar-plazo-fijo-vs-cer",
-      arguments: { denominacion: "uva", plazoDias: "90" },
+      arguments: { plazoDias: "90" },
     });
     const compareText = comparePrompt.messages[0]?.content;
     expect(compareText?.type).toBe("text");
     if (compareText?.type === "text") {
       expect(compareText.text).toContain("tasaEfectivaAnual");
+      expect(compareText.text).toContain("get-bcra-tasa-real-plazo-fijo");
       expect(compareText.text).toContain("90");
+    }
+
+    for (const denominacion of ["uva", "dolares", "euros"]) {
+      const prompt = await client.getPrompt({
+        name: "comparar-plazo-fijo-vs-cer",
+        arguments: { denominacion },
+      });
+      const content = prompt.messages[0]?.content;
+      expect(content).toMatchObject({
+        type: "text",
+        text: expect.stringContaining(`denominacion: "${denominacion}"`),
+      });
+      if (content?.type === "text") {
+        expect(content.text).not.toContain("get-bcra-tasa-real-plazo-fijo");
+        expect(content.text).toContain(
+          denominacion === "uva" ? "valor de la UVA" : "tipo de cambio",
+        );
+      }
     }
 
     const macroPrompt = await client.getPrompt({ name: "resumen-macro-hoy" });

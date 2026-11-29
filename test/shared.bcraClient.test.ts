@@ -226,6 +226,71 @@ describe("BcraHttpClient", () => {
     await expect(timedOut).rejects.toMatchObject({ kind: "TIMEOUT" });
   });
 
+  it.each([
+    { joinAfter: 0, secondBudget: 150 },
+    { joinAfter: 40, secondBudget: 50 },
+  ])(
+    "preserves a shared caller's $secondBudget ms from its own start at $joinAfter ms",
+    async ({ joinAfter, secondBudget }) => {
+      vi.useFakeTimers();
+      try {
+        const fetchFn = vi.fn<typeof fetch>().mockImplementation(
+          (_url, init) =>
+            new Promise<Response>((resolve, reject) => {
+              init?.signal?.addEventListener("abort", () =>
+                reject(init.signal?.reason),
+              );
+              setTimeout(() => resolve(Response.json({ ok: true })), 80);
+            }),
+        );
+        const client = clientWith(fetchFn, { timeoutMs: 50, cacheTtlMs: 1_000 });
+        const path = "/cheques/v1.0/entidades";
+        const first = client.getJson(path);
+        await vi.advanceTimersByTimeAsync(joinAfter);
+        const second = client.getJson(path, undefined, { timeoutMs: secondBudget });
+        const results = Promise.allSettled([first, second]);
+        await vi.advanceTimersByTimeAsync(80 - joinAfter);
+        expect(await results).toMatchObject([
+          { status: "rejected", reason: { kind: "TIMEOUT" } },
+          { status: "fulfilled", value: { ok: true } },
+        ]);
+        expect(fetchFn).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("retries while a shared subscriber can still cover Retry-After", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { "Retry-After": "1" } }),
+        )
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+      const client = clientWith(fetchFn, {
+        timeoutMs: 50,
+        maxRetries: 1,
+        cacheTtlMs: 1_000,
+      });
+      const path = "/cheques/v1.0/entidades";
+      const results = Promise.allSettled([
+        client.getJson(path),
+        client.getJson(path, undefined, { timeoutMs: 1_500 }),
+      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await results).toMatchObject([
+        { status: "rejected", reason: { kind: "TIMEOUT" } },
+        { status: "fulfilled", value: { ok: true } },
+      ]);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails a pre-aborted request without starting fetch", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const controller = new AbortController();

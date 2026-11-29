@@ -61,7 +61,7 @@ type CacheEntry = {
 
 type InFlightEntry = {
   controller: AbortController;
-  subscribers: number;
+  subscribers: Set<{ deadline: number }>;
   promise: Promise<CacheResult>;
 };
 
@@ -166,7 +166,7 @@ export class ResponseCache {
     key: string,
     format: "json" | "document",
     caller: CacheCallerOptions,
-    loader: (signal: AbortSignal) => Promise<CacheResult>,
+    loader: (signal: AbortSignal, retryDeadline: () => number) => Promise<CacheResult>,
   ): Promise<unknown> {
     if (caller.signal?.aborted) {
       throw cancelledError();
@@ -177,15 +177,26 @@ export class ResponseCache {
       return cloneValue(cached.value, format);
     }
 
+    const subscriber = { deadline: this.now() + caller.timeoutMs };
     let shared = this.inFlight.get(key);
     if (!shared) {
       const controller = new AbortController();
+      const subscribers = new Set([subscriber]);
+      const retryDeadline = () => {
+        let latest = 0;
+        for (const { deadline } of subscribers) {
+          latest = Math.max(latest, deadline);
+        }
+        return latest;
+      };
       const created: InFlightEntry = {
         controller,
-        subscribers: 0,
-        promise: loader(controller.signal)
+        subscribers,
+        promise: loader(controller.signal, retryDeadline)
           .then((result) => {
-            this.writeEntry(key, cloneValue(result.value, format), result.bytes);
+            if (!controller.signal.aborted) {
+              this.writeEntry(key, cloneValue(result.value, format), result.bytes);
+            }
             return result;
           })
           .finally(() => {
@@ -197,9 +208,10 @@ export class ResponseCache {
       created.promise.catch(() => {});
       this.inFlight.set(key, created);
       shared = created;
+    } else {
+      shared.subscribers.add(subscriber);
     }
 
-    shared.subscribers += 1;
     return new Promise((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
@@ -212,28 +224,25 @@ export class ResponseCache {
         }
         settled = true;
         cleanup();
-        shared.subscribers -= 1;
+        shared.subscribers.delete(subscriber);
         return true;
       };
-      const onAbort = () => {
+      const rejectCaller = (error: DomainApiError) => {
         if (!unsubscribe()) {
           return;
         }
-        if (shared.subscribers === 0) {
+        if (shared.subscribers.size === 0) {
+          if (this.inFlight.get(key) === shared) {
+            this.inFlight.delete(key);
+          }
           shared.controller.abort();
         }
-        reject(cancelledError());
+        reject(error);
       };
+      const onAbort = () => rejectCaller(cancelledError());
       const timer = setTimeout(() => {
-        if (!unsubscribe()) {
-          return;
-        }
-        if (shared.subscribers === 0) {
-          shared.controller.abort();
-        }
-        reject(timeoutError(caller.timeoutMs));
+        rejectCaller(timeoutError(caller.timeoutMs));
       }, caller.timeoutMs);
-      timer.unref?.();
       caller.signal?.addEventListener("abort", onAbort, { once: true });
 
       shared.promise.then(

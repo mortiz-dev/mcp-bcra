@@ -208,6 +208,33 @@ describe("ResponseCache", () => {
     expect(sharedSignal?.aborted).toBe(true);
   });
 
+  it.each(["CANCELLED", "TIMEOUT"])("starts a fresh load after %s", async (kind) => {
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 2, maxBytes: 100 });
+    const abandoned = Promise.withResolvers<{ value: string; bytes: number }>();
+    const controller = new AbortController();
+    const first = cache.getOrFetch(
+      "key",
+      "json",
+      { signal: controller.signal, timeoutMs: kind === "TIMEOUT" ? 5 : 1_000 },
+      () => abandoned.promise,
+    );
+    if (kind === "CANCELLED") {
+      controller.abort();
+    }
+    await expect(first).rejects.toMatchObject({ kind });
+
+    const retryLoader = vi.fn().mockResolvedValue({ value: "fresh", bytes: 5 });
+    const retry = cache.getOrFetch("key", "json", { timeoutMs: 1_000 }, retryLoader);
+    expect(retryLoader).toHaveBeenCalledOnce();
+    await expect(retry).resolves.toBe("fresh");
+    abandoned.resolve({ value: "stale", bytes: 5 });
+    await abandoned.promise;
+    await expect(
+      cache.getOrFetch("key", "json", { timeoutMs: 1_000 }, retryLoader),
+    ).resolves.toBe("fresh");
+    expect(retryLoader).toHaveBeenCalledOnce();
+  });
+
   it("rejects pre-aborted callers, isolates caller timeouts, and skips oversized cache entries", async () => {
     const cache = new ResponseCache({
       ttlMs: 1_000,

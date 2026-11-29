@@ -295,11 +295,12 @@ export const createBcraHttpClient = (
   const executeRequest = async (
     url: URL,
     format: "json" | "document",
-    requestTimeoutMs: number,
+    timeout: number | (() => number),
     externalSignal: AbortSignal | undefined,
     opts?: RequestOptions,
   ): Promise<CacheResult> => {
-    const deadlineAt = now() + requestTimeoutMs;
+    // Shared requests use subscriber timers and consult their deadlines before retrying.
+    const deadlineAt = typeof timeout === "number" ? now() + timeout : timeout;
     const controller = new AbortController();
     let abortKind: "TIMEOUT" | "CANCELLED" | undefined;
     const onExternalAbort = () => {
@@ -313,12 +314,15 @@ export const createBcraHttpClient = (
     } else {
       externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     }
-    const timeout = setTimeout(() => {
-      if (!abortKind) {
-        abortKind = "TIMEOUT";
-        controller.abort(new Error("BCRA request deadline exceeded"));
-      }
-    }, requestTimeoutMs);
+    const timer =
+      typeof timeout === "number"
+        ? setTimeout(() => {
+            if (!abortKind) {
+              abortKind = "TIMEOUT";
+              controller.abort(new Error("BCRA request deadline exceeded"));
+            }
+          }, timeout)
+        : undefined;
 
     try {
       for (let attempt = 0; ; attempt += 1) {
@@ -366,7 +370,9 @@ export const createBcraHttpClient = (
               retryAfterMs ?? Math.round(exponentialMs * (0.5 + random() / 2));
             await response.body?.cancel();
             releaseSlot();
-            if (delayMs >= deadlineAt - now()) {
+            const retryDeadline =
+              typeof deadlineAt === "function" ? deadlineAt() : deadlineAt;
+            if (delayMs >= retryDeadline - now()) {
               throw new DomainApiError({
                 kind: "HTTP_ERROR",
                 message: `BCRA API returned HTTP ${response.status}`,
@@ -429,7 +435,7 @@ export const createBcraHttpClient = (
           kind: abortKind,
           message:
             abortKind === "TIMEOUT"
-              ? `BCRA API timed out after ${requestTimeoutMs}ms. HTTP 429, 502, 503 and 504 are retried; a timeout is not. Retry the call or set BCRA_HTTP_TIMEOUT_MS up to 60000.`
+              ? `BCRA API timed out after ${timeout}ms. HTTP 429, 502, 503 and 504 are retried; a timeout is not. Retry the call or set BCRA_HTTP_TIMEOUT_MS up to 60000.`
               : "BCRA API request was cancelled",
           source: "bcra",
         });
@@ -443,7 +449,7 @@ export const createBcraHttpClient = (
         source: "bcra",
       });
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(timer);
       externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   };
@@ -463,14 +469,8 @@ export const createBcraHttpClient = (
         key,
         format,
         { signal: opts?.signal, timeoutMs: requestTimeoutMs },
-        (sharedSignal) =>
-          executeRequest(
-            url,
-            format,
-            Math.max(timeoutMs, requestTimeoutMs),
-            sharedSignal,
-            opts,
-          ),
+        (sharedSignal, retryDeadline) =>
+          executeRequest(url, format, retryDeadline, sharedSignal, opts),
       );
     }
     const result = await executeRequest(

@@ -31,12 +31,21 @@ export const registerAllPrompts = (server: McpServer): void => {
     {
       title: "Comparar plazo fijo vs inflación CER",
       description:
-        "Guía paso a paso para obtener el ranking de plazos fijos y evaluar la mejor TEA frente a la inflación medida por CER.",
+        "Obtiene el ranking de plazos fijos por denominación. Para ofertas en pesos, compara la mejor TEA con la inflación medida por CER.",
       argsSchema: compareFixedTermArgsSchema,
     },
     ({ denominacion, plazoDias }) => {
       const currency = denominacion ?? "pesos";
       const days = plazoDias ? Number(plazoDias) : 30;
+      const comparison =
+        currency === "pesos"
+          ? [
+              `3. Pasá la mejor TEA como \`tasaEfectivaAnual\` a \`get-bcra-tasa-real-plazo-fijo\` con \`plazoDias: ${days}\`.`,
+              "4. Presentá entidad, TEA, TNA equivalente, inflación del período y tasa real del período y anualizada.",
+            ]
+          : [
+              `3. Presentá la entidad y la TEA en la denominación elegida. Explicá que para comparar el rendimiento en pesos con el CER de los últimos ${days} días se necesita la variación del ${currency === "uva" ? "valor de la UVA" : "tipo de cambio"} durante ese período.`,
+            ];
       return {
         messages: [
           {
@@ -44,11 +53,11 @@ export const registerAllPrompts = (server: McpServer): void => {
             content: {
               type: "text" as const,
               text: [
-                `Compará las ofertas vigentes de plazo fijo en "${currency}" y evaluá si le ganaron a la inflación CER en los últimos ${days} días:`,
-                `1. Llamá a \`get-bcra-ranking-tasas\` con \`producto: "plazosFijos"\` y \`denominacion: "${currency}"\` (y \`incluirTasasCero: true\` si es \`uva\`).`,
+                `Compará las ofertas vigentes de plazo fijo en "${currency}".`,
+                `1. Llamá a \`get-bcra-ranking-tasas\` con \`producto: "plazosFijos"\` y \`denominacion: "${currency}"\`${currency === "uva" ? " e `incluirTasasCero: true`" : ""}.`,
                 `2. Tomá la mejor \`tasaEfectivaAnualMinima\` del ranking (recordá que Transparencia publica TEA, no TNA) y revisá \`valoresDescartados\` si hubo atípicos.`,
-                `3. Pasá ese valor como \`tasaEfectivaAnual\` a \`get-bcra-tasa-real-plazo-fijo\` con \`plazoDias: ${days}\` (no lo pases como \`tasaNominalAnual\`).`,
-                "4. Presentá un resumen claro con entidad, TEA, TNA equivalente, inflación del período, tasa real del período y anualizada, aclarando que no constituye asesoramiento financiero.",
+                ...comparison,
+                "Aclará que la información no constituye asesoramiento financiero.",
               ].join("\n"),
             },
           },

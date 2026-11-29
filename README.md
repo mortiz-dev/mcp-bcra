@@ -195,7 +195,7 @@ Además de las 16 tools, el servidor expone catálogos de solo lectura y flujos 
   - `bcra://catalog/entidades` — Padrón público de entidades financieras del BCRA.
   - `bcra://catalog/principales-variables` — Catálogo de indicadores bajo la categoría `Principales Variables`.
 - **Prompts:**
-  - `comparar-plazo-fijo-vs-cer` (`denominacion` y `plazoDias` opcionales) — Combina `get-bcra-ranking-tasas` con `get-bcra-tasa-real-plazo-fijo` pasando `tasaEfectivaAnual`.
+  - `comparar-plazo-fijo-vs-cer` (`denominacion` y `plazoDias` opcionales) — Para pesos, pasa la mejor TEA del ranking a `get-bcra-tasa-real-plazo-fijo`. Para UVA, dólares y euros, presenta el ranking e indica qué dato adicional se necesita para comparar el rendimiento en pesos con el CER.
   - `resumen-macro-hoy` — Flujo guiado sobre `get-bcra-snapshot-macro`.
   - `consulta-integral-cuit` (`clientId` obligatorio) — Consulta situación actual, historial y cheques rechazados de un CUIT/CUIL/CDI válido.
 
