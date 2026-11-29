@@ -48,4 +48,23 @@ describe("RequestGate", () => {
     const nextRelease = await gate.acquire(new AbortController().signal);
     nextRelease();
   });
+
+  it("clears a pending spacing timer when the last queued waiter aborts", async () => {
+    vi.useFakeTimers();
+    const gate = new RequestGate({
+      maxConcurrency: 2,
+      minIntervalMs: 500,
+      maxQueue: 2,
+    });
+    const releaseFirst = await gate.acquire(new AbortController().signal);
+    const controller = new AbortController();
+    const waiting = gate.acquire(controller.signal);
+    controller.abort();
+
+    await expect(waiting).rejects.toMatchObject({ kind: "CANCELLED" });
+    await vi.advanceTimersByTimeAsync(500);
+    const releaseNext = await gate.acquire(new AbortController().signal);
+    releaseFirst();
+    releaseNext();
+  });
 });

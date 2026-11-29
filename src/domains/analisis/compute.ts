@@ -2,9 +2,13 @@ import { DomainApiError } from "../../shared/http/errors.js";
 import type { BcraResponse } from "../../shared/http/responseSchema.js";
 
 const MS_PER_DAY = 86_400_000;
+const ARGENTINA_OFFSET_MS = -3 * 60 * 60 * 1_000;
 
 export const REAL_RATE_FORMULA =
   "tasa_nominal_del_periodo = (TNA / 100) * (dias / 365); inflacion = CER(hasta) / CER(desde) - 1; tasa_real_del_periodo = (1 + tasa_nominal_del_periodo) / (1 + inflacion) - 1; tasa_real_anualizada = (1 + tasa_real_del_periodo) ^ (365 / dias) - 1. Las tasas de salida están en porcentaje.";
+
+export const REAL_RATE_TEA_FORMULA =
+  "tasa_efectiva_del_periodo = (1 + TEA / 100) ^ (dias / 365) - 1; TNA_equivalente = tasa_efectiva_del_periodo * (365 / dias) * 100; inflacion = CER(hasta) / CER(desde) - 1; tasa_real_del_periodo = (1 + tasa_efectiva_del_periodo) / (1 + inflacion) - 1; tasa_real_anualizada = (1 + tasa_real_del_periodo) ^ (365 / dias) - 1. Las tasas de salida están en porcentaje.";
 
 export const POLICY_STALE_DAYS = 21;
 export const DEFAULT_TERM_DAYS = 30;
@@ -167,6 +171,9 @@ export const daysBetween = (desde: string, hasta: string): number => {
 };
 
 export const utcDate = (date: Date): string => date.toISOString().slice(0, 10);
+
+export const argentinaDate = (date: Date): string =>
+  new Date(date.getTime() + ARGENTINA_OFFSET_MS).toISOString().slice(0, 10);
 
 export const roundTo = (value: number, digits: number): number => {
   const factor = 10 ** digits;
@@ -334,12 +341,44 @@ export const variation = (
   };
 };
 
+const finalizeRealRate = (
+  periodRate: number,
+  input: { dias: number; cerDesde: number; cerHasta: number },
+): {
+  tasaNominalPeriodo: number;
+  inflacionPeriodo: number;
+  tasaRealPeriodo: number;
+  tasaRealAnualizada: number;
+} => {
+  const inflation = input.cerHasta / input.cerDesde - 1;
+  if (1 + inflation <= 0) {
+    throw seriesMismatch(
+      "CER inflation left no positive price index for the real rate",
+    );
+  }
+  const real = (1 + periodRate) / (1 + inflation) - 1;
+  if (1 + real <= 0) {
+    throw seriesMismatch("The real rate cannot be annualized for this period");
+  }
+  const annualized = (1 + real) ** (DAY_COUNT_BASIS / input.dias) - 1;
+  if (!Number.isFinite(annualized)) {
+    throw seriesMismatch("The annualized real rate overflowed for this period");
+  }
+  return {
+    tasaNominalPeriodo: roundTo(periodRate * 100, 4),
+    inflacionPeriodo: roundTo(inflation * 100, 4),
+    tasaRealPeriodo: roundTo(real * 100, 4),
+    tasaRealAnualizada: roundTo(annualized * 100, 4),
+  };
+};
+
 export const computeRealRate = (input: {
   tnaPercent: number;
   dias: number;
   cerDesde: number;
   cerHasta: number;
 }): {
+  tasaEfectivaAnual: number;
   tasaNominalPeriodo: number;
   inflacionPeriodo: number;
   tasaRealPeriodo: number;
@@ -351,22 +390,48 @@ export const computeRealRate = (input: {
     );
   }
   const nominal = (input.tnaPercent / 100) * (input.dias / DAY_COUNT_BASIS);
-  const inflation = input.cerHasta / input.cerDesde - 1;
-  if (1 + inflation <= 0) {
+  const tea = (1 + nominal) ** (DAY_COUNT_BASIS / input.dias) - 1;
+  if (!Number.isFinite(tea)) {
+    throw seriesMismatch("The effective annual rate overflowed for this period");
+  }
+  return {
+    tasaEfectivaAnual: roundTo(tea * 100, 4),
+    ...finalizeRealRate(nominal, input),
+  };
+};
+
+export const computeRealRateFromTea = (input: {
+  teaPercent: number;
+  dias: number;
+  cerDesde: number;
+  cerHasta: number;
+}): {
+  tasaNominalAnual: number;
+  tasaEfectivaAnual: number;
+  tasaNominalPeriodo: number;
+  inflacionPeriodo: number;
+  tasaRealPeriodo: number;
+  tasaRealAnualizada: number;
+} => {
+  if (
+    input.dias <= 0 ||
+    input.cerDesde <= 0 ||
+    input.cerHasta <= 0 ||
+    input.teaPercent < 0
+  ) {
     throw seriesMismatch(
-      "CER inflation left no positive price index for the real rate",
+      "CER observations must be positive, TEA non-negative and the term at least one day",
     );
   }
-  const real = (1 + nominal) / (1 + inflation) - 1;
-  if (1 + real <= 0) {
-    throw seriesMismatch("The real rate cannot be annualized for this period");
+  const periodRate = (1 + input.teaPercent / 100) ** (input.dias / DAY_COUNT_BASIS) - 1;
+  const tnaEquivalente = periodRate * (DAY_COUNT_BASIS / input.dias) * 100;
+  if (!Number.isFinite(tnaEquivalente)) {
+    throw seriesMismatch("The equivalent nominal rate overflowed for this period");
   }
-  const annualized = (1 + real) ** (DAY_COUNT_BASIS / input.dias) - 1;
   return {
-    tasaNominalPeriodo: roundTo(nominal * 100, 4),
-    inflacionPeriodo: roundTo(inflation * 100, 4),
-    tasaRealPeriodo: roundTo(real * 100, 4),
-    tasaRealAnualizada: roundTo(annualized * 100, 4),
+    tasaNominalAnual: roundTo(tnaEquivalente, 4),
+    tasaEfectivaAnual: roundTo(input.teaPercent, 4),
+    ...finalizeRealRate(periodRate, input),
   };
 };
 
@@ -422,7 +487,6 @@ export const PRODUCT_SPECS = {
       "tipoTasa",
       "plazoMaximoOtorgable",
       "destinoFondos",
-      "denominacion",
     ],
     plausibility: { floor: 1, ceiling: 10_000, scale: "log" },
     denomination: "published",
@@ -439,7 +503,6 @@ export const PRODUCT_SPECS = {
       "tipoTasa",
       "plazoMaximoOtorgable",
       "destinoFondos",
-      "denominacion",
     ],
     plausibility: { floor: 1, ceiling: 10_000, scale: "log" },
     denomination: "published",
@@ -456,7 +519,6 @@ export const PRODUCT_SPECS = {
       "tipoTasa",
       "plazoMaximoOtorgable",
       "destinoFondos",
-      "denominacion",
     ],
     plausibility: { floor: 1, ceiling: 10_000, scale: "log" },
     denomination: "published",
@@ -565,28 +627,49 @@ export const readOffers = (
   return { offers, sinTasa, invalid };
 };
 
+const matchesNormalizedQuery = (
+  parts: readonly (string | null | undefined)[],
+  needle: string,
+): boolean => normalizeText(parts.filter(Boolean).join(" ")).includes(needle);
+
 export const offersMatchingSearch = (
   offers: readonly RankedOffer[],
   buscar?: string,
 ): RankedOffer[] => {
-  const needle = buscar?.trim().toLocaleLowerCase("es");
+  const needle = buscar ? normalizeText(buscar) : "";
   if (!needle) {
     return [...offers];
   }
-  return offers.filter((offer) => searchText(offer).includes(needle));
+  return offers.filter((offer) =>
+    matchesNormalizedQuery(
+      [
+        offer.descripcionEntidad,
+        offer.nombreCorto,
+        offer.nombreCompleto,
+        ...Object.values(offer.contexto).filter(
+          (value): value is string => typeof value === "string",
+        ),
+      ],
+      needle,
+    ),
+  );
 };
 
-const searchText = (offer: RankedOffer): string =>
-  [
-    offer.descripcionEntidad,
-    offer.nombreCorto,
-    offer.nombreCompleto,
-    ...Object.values(offer.contexto).filter(
-      (value): value is string => typeof value === "string",
+export const discardedMatchingSearch = (
+  discarded: readonly DiscardedRate[],
+  buscar?: string,
+): DiscardedRate[] => {
+  const needle = buscar ? normalizeText(buscar) : "";
+  if (!needle) {
+    return [...discarded];
+  }
+  return discarded.filter((row) =>
+    matchesNormalizedQuery(
+      [row.descripcionEntidad, row.nombreCorto, row.nombreCompleto, row.denominacion],
+      needle,
     ),
-  ]
-    .join(" ")
-    .toLocaleLowerCase("es");
+  );
+};
 
 const compareOffers = (
   left: RankedOffer,
@@ -764,7 +847,7 @@ export type DenominationSplit = {
   implicitaPesos: boolean;
 };
 
-const DOLLAR_NAME = /dolar|usd|u\$s/;
+const DOLLAR_NAME = /dolar|usd|u\$s|u\$d|us\$/;
 const UVA_NAME = /uva/;
 const EURO_NAME = /\beuros?\b|\beur\b|€/;
 const PESO_NAME = /\bpesos?\b/;
@@ -1080,21 +1163,16 @@ export const partitionByPlausibility = (
 export const rankOffers = (
   offers: readonly RankedOffer[],
   options: {
-    buscar?: string;
     modo: "entidad" | "oferta";
     orden: "asc" | "desc";
     sortField: string;
     limit: number;
   },
 ): { ranked: RankedRow[]; total: number } => {
-  const needle = options.buscar?.trim().toLocaleLowerCase("es");
-  const matched = needle
-    ? offers.filter((offer) => searchText(offer).includes(needle))
-    : [...offers];
   const rows: RankedRow[] =
     options.modo === "oferta"
-      ? matched.map((offer) => ({ ...offer, ofertasEntidad: null }))
-      : groupByEntity(matched, options.sortField, options.orden);
+      ? offers.map((offer) => ({ ...offer, ofertasEntidad: null }))
+      : groupByEntity(offers, options.sortField, options.orden);
   rows.sort((left, right) => compareOffers(left, right, options.orden));
   return { ranked: rows.slice(0, options.limit), total: rows.length };
 };

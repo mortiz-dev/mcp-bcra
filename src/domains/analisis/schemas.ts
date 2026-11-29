@@ -33,16 +33,62 @@ const rankingTermDays = z.number().int().safe().min(0).max(36_500);
 
 export const rankingInputSchema = z
   .object({
-    producto: rankingProductSchema,
-    modo: rankingModeSchema.default("entidad"),
-    orden: rankingOrderSchema.optional(),
-    buscar: nonEmptyString.max(120).optional(),
-    limit: z.number().int().safe().min(1).max(500).default(100),
-    incluirTasasCero: z.boolean().default(false),
-    incluirValoresAtipicos: z.boolean().default(false),
-    denominacion: rankingDenominationSchema.default("pesos"),
-    plazoMinimoInvertirDesde: rankingTermDays.optional(),
-    plazoMinimoInvertirHasta: rankingTermDays.optional(),
+    producto: rankingProductSchema.describe(
+      "Producto comparable de Transparencia a rankear (plazosFijos, prestamosPersonales, prestamosHipotecarios, prestamosPrendarios o tarjetas).",
+    ),
+    modo: rankingModeSchema
+      .default("entidad")
+      .describe(
+        "Agrupación del ranking: entidad (una oferta extrema por entidad, default) u oferta (todas las ofertas publicadas).",
+      ),
+    orden: rankingOrderSchema
+      .optional()
+      .describe(
+        "Dirección de ordenamiento: desc (mayor tasa primero, default en plazosFijos) o asc (menor costo primero, default en préstamos y tarjetas).",
+      ),
+    buscar: nonEmptyString
+      .max(120)
+      .optional()
+      .describe(
+        "Filtra resultados por entidad o nombre de producto (sin distinguir mayúsculas ni tildes). La valla de atípicos se calcula igualmente sobre la denominación completa.",
+      ),
+    limit: z
+      .number()
+      .int()
+      .safe()
+      .min(1)
+      .max(500)
+      .default(25)
+      .describe(
+        "Cantidad máxima de filas por corte de denominación (1 a 500, default 25).",
+      ),
+    incluirTasasCero: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Si es true, conserva ofertas cuya tasa de orden es 0 (útil para plazos fijos UVA). Default false.",
+      ),
+    incluirValoresAtipicos: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Si es true, mantiene valores atípicos en el ranking marcados con atipico=true en lugar de apartarlos a valoresDescartados. Default false.",
+      ),
+    denominacion: rankingDenominationSchema
+      .default("pesos")
+      .describe(
+        "Moneda/unidad del ranking: pesos (default), uva, dolares, euros o todas (devuelve cortes separados en rankings).",
+      ),
+    plazoMinimoInvertirDesde: rankingTermDays
+      .optional()
+      .describe(
+        "Solo para plazosFijos: cota inferior inclusiva del entero publicado en plazoMinimoInvertirDias (código 0–5 del BCRA, NO cantidad de días).",
+      ),
+    plazoMinimoInvertirHasta: rankingTermDays
+      .optional()
+      .describe(
+        "Solo para plazosFijos: cota superior inclusiva del entero publicado en plazoMinimoInvertirDias (código 0–5 del BCRA, NO cantidad de días).",
+      ),
     ...localeInput,
   })
   .strict()
@@ -75,10 +121,44 @@ export const rankingInputSchema = z
 
 export const realRateInputSchema = z
   .object({
-    tasaNominalAnual: z.number().finite().min(0).max(1_000).optional(),
-    desde: isoDate.optional(),
-    hasta: isoDate.optional(),
-    plazoDias: z.number().int().safe().min(1).max(3_000).optional(),
+    tasaNominalAnual: z
+      .number()
+      .finite()
+      .min(0)
+      .max(1_000)
+      .optional()
+      .describe(
+        "TNA porcentual anual a evaluar (0 a 1000). Si se omiten TNA y TEA, usa la serie 12 del BCRA (depósitos a 30 días) en la fecha de inicio. Mutuamente excluyente con tasaEfectivaAnual.",
+      ),
+    tasaEfectivaAnual: z
+      .number()
+      .finite()
+      .min(0)
+      .max(10_000)
+      .optional()
+      .describe(
+        "TEA porcentual anual a evaluar (0 a 10000), por ejemplo la tasaEfectivaAnualMinima devuelta por get-bcra-ranking-tasas para plazosFijos. Mutuamente excluyente con tasaNominalAnual.",
+      ),
+    desde: isoDate
+      .optional()
+      .describe(
+        "Fecha de inicio del plazo fijo en formato ISO YYYY-MM-DD (requiere hasta o plazoDias).",
+      ),
+    hasta: isoDate
+      .optional()
+      .describe(
+        "Fecha de vencimiento en formato ISO YYYY-MM-DD (posterior a desde; requiere desde o plazoDias).",
+      ),
+    plazoDias: z
+      .number()
+      .int()
+      .safe()
+      .min(1)
+      .max(3_000)
+      .optional()
+      .describe(
+        "Duración del período en días calendario (1 a 3000). Sin fechas, calcula hacia atrás desde el último CER (default 30 días).",
+      ),
     ...localeInput,
   })
   .strict()
@@ -109,6 +189,18 @@ export const realRateInputSchema = z
         message: "plazoDias must equal the number of days between desde and hasta",
       });
     }
+    if (
+      value.desde &&
+      value.hasta &&
+      value.plazoDias === undefined &&
+      daysBetweenDates(value.desde, value.hasta) > 3_000
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["hasta"],
+        message: "The period must not exceed 3000 days",
+      });
+    }
     if (value.desde && !value.hasta && value.plazoDias === undefined) {
       ctx.addIssue({
         code: "custom",
@@ -121,6 +213,13 @@ export const realRateInputSchema = z
         code: "custom",
         path: ["desde"],
         message: "Provide desde or plazoDias together with hasta",
+      });
+    }
+    if (value.tasaNominalAnual !== undefined && value.tasaEfectivaAnual !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tasaEfectivaAnual"],
+        message: "Provide either tasaNominalAnual or tasaEfectivaAnual, not both",
       });
     }
   });
@@ -213,6 +312,7 @@ export const rankingResponseSchema = z.object({
     plazoMinimoInvertirHasta: z.number().int().nonnegative().nullable(),
   }),
   rankings: z.array(rankingSliceSchema),
+  denominacionImplicita: z.boolean(),
   limitesPlausibilidad: z.array(plausibilityLimitSchema),
   valoresDescartados: z.array(discardedRateSchema),
   total: z.number().int().nonnegative(),
@@ -229,7 +329,8 @@ const seriesIdentitySchema = z.object({
 
 export const realRateResponseSchema = z.object({
   tasaNominalAnual: z.number().finite(),
-  fuenteNominal: z.enum(["input", "serie"]),
+  tasaEfectivaAnual: z.number().finite(),
+  fuenteNominal: z.enum(["input", "input-tea", "serie"]),
   dias: z.number().int().positive(),
   baseDias: z.literal(365),
   desde: isoDate,
@@ -269,12 +370,20 @@ const indicatorSchema = z.object({
   advertencia: z.string().nullable(),
 });
 
+const indicatorErrorSchema = z.object({
+  idVariable: z.number().int().positive(),
+  kind: z.string(),
+  message: z.string(),
+});
+
 export const snapshotResponseSchema = z.object({
   fechaConsulta: isoDate,
+  parcial: z.boolean(),
   indicadores: z.object({
-    tipoCambio: indicatorSchema,
-    reservasInternacionales: indicatorSchema,
-    baseMonetaria: indicatorSchema,
-    tasaPolitica: indicatorSchema,
+    tipoCambio: indicatorSchema.nullable(),
+    reservasInternacionales: indicatorSchema.nullable(),
+    baseMonetaria: indicatorSchema.nullable(),
+    tasaPolitica: indicatorSchema.nullable(),
   }),
+  errores: z.record(z.string(), indicatorErrorSchema),
 });

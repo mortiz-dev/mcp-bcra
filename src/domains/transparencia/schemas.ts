@@ -16,8 +16,14 @@ export type TransparenciaProduct = z.infer<typeof transparenciaProductSchema>;
 
 export const transparenciaProductInputSchema = z
   .object({
-    producto: transparenciaProductSchema,
-    codigoEntidad: int32.optional(),
+    producto: transparenciaProductSchema.describe(
+      "Producto del régimen de Transparencia del BCRA a consultar.",
+    ),
+    codigoEntidad: int32
+      .optional()
+      .describe(
+        "Código numérico de entidad financiera para filtrar el producto. Si se omite, devuelve todas las entidades.",
+      ),
     ...localeInput,
   })
   .strict();

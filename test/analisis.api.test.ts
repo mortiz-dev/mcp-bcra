@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createAnalisisApi } from "../src/domains/analisis/api.js";
 import {
   addDays,
+  argentinaDate,
   canonicalDenomination,
   computeRealRate,
+  computeRealRateFromTea,
   daysBetween,
   inferMissingDenomination,
   PRODUCT_SPECS,
@@ -20,6 +22,7 @@ import {
   snapshotResponseSchema,
 } from "../src/domains/analisis/schemas.js";
 import type { BcraHttpClient } from "../src/shared/http/bcraClient.js";
+import { DomainApiError } from "../src/shared/http/errors.js";
 
 const NOW = new Date("2026-10-27T15:00:00.000Z");
 const TODAY = "2026-10-27";
@@ -422,6 +425,8 @@ describe("denomination split", () => {
     expect(inferMissingDenomination("PF TRADIC HB", "PLAZO FIJO EN U$S")).toBe(
       "dolares",
     );
+    expect(inferMissingDenomination("PF", "PLAZO FIJO EN US$")).toBe("dolares");
+    expect(inferMissingDenomination("PF U$D", "PLAZO FIJO")).toBe("dolares");
     expect(inferMissingDenomination("PFUVA USD", "PLAZO FIJO UVA EN DOLARES")).toBe(
       "uva",
     );
@@ -545,12 +550,29 @@ describe("analisis computations", () => {
     expect(
       computeRealRate({ tnaPercent: 36.5, dias: 30, cerDesde: 200, cerHasta: 202 }),
     ).toMatchObject({
+      tasaEfectivaAnual: 43.2802,
+      tasaNominalPeriodo: 3,
+      inflacionPeriodo: 1,
+      tasaRealPeriodo: 1.9802,
+    });
+    expect(
+      computeRealRateFromTea({
+        teaPercent: 43.2802,
+        dias: 30,
+        cerDesde: 200,
+        cerHasta: 202,
+      }),
+    ).toMatchObject({
+      tasaNominalAnual: 36.5,
+      tasaEfectivaAnual: 43.2802,
       tasaNominalPeriodo: 3,
       inflacionPeriodo: 1,
       tasaRealPeriodo: 1.9802,
     });
     expect(daysBetween("2026-09-27", "2026-10-27")).toBe(30);
     expect(addDays("2026-01-31", 1)).toBe("2026-02-01");
+    expect(argentinaDate(new Date("2026-10-28T01:30:00.000Z"))).toBe("2026-10-27");
+    expect(argentinaDate(new Date("2026-10-28T03:00:00.000Z"))).toBe("2026-10-28");
     expect(variation(10, 0)).toEqual({ variacion: 10, variacionPorcentual: null });
     expect(variation(10, null)).toEqual({ variacion: null, variacionPorcentual: null });
   });
@@ -740,7 +762,8 @@ describe("analisis API", () => {
       denominacion: "uva",
     });
     expect(uvaLoans.resultados.map((row) => row.codigoEntidad)).toEqual([11]);
-    expect(uvaLoans.rankings[0]?.denominacion).toBe("uva");
+    expect(uvaLoans.rankings).toEqual([]);
+    expect(uvaLoans.denominacionImplicita).toBe(false);
 
     const zeroFirst = await api.rankRates({
       producto: "plazosFijos",
@@ -815,7 +838,7 @@ describe("analisis API", () => {
       incluirTasasCero: false,
       denominacion: "pesos",
       modo: "entidad",
-      limit: 100,
+      limit: 25,
     });
     expect(
       rankingInputSchema.safeParse({
@@ -897,6 +920,59 @@ describe("analisis API", () => {
         .filter((row) => row.codigoEntidad !== 72614)
         .every((row) => row.atipico === false),
     ).toBe(true);
+  });
+
+  it("computes plausibility before buscar and matches queries ignoring accents", async () => {
+    const offers = [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30].map((rate, index) => ({
+      codigoEntidad: index + 1,
+      descripcionEntidad:
+        index === 0 ? "BANCO DE LA NACIÓN ARGENTINA" : `BANCO ${index + 1}`,
+      nombreCorto: `PF${index + 1}`,
+      nombreCompleto: "PLAZO FIJO TRADICIONAL",
+      fechaInformacion: "2026-10-21",
+      tasaEfectivaAnualMinima: rate,
+      plazoMinimoInvertirDias: 1,
+      denominacion: "Pesos",
+    }));
+    offers.push({
+      codigoEntidad: 72614,
+      descripcionEntidad: "MUTUAL DE DOCENTES",
+      nombreCorto: "AHORRO",
+      nombreCompleto: "AHORRO",
+      fechaInformacion: "2026-10-05",
+      tasaEfectivaAnualMinima: 97.08,
+      plazoMinimoInvertirDias: 1,
+      denominacion: "Pesos",
+    });
+    const { client } = mockClient(undefined, offers);
+    const api = createAnalisisApi(client, { now: () => NOW });
+
+    const mutualHidden = await api.rankRates({
+      producto: "plazosFijos",
+      buscar: "mutual",
+    });
+    expect(mutualHidden.limitesPlausibilidad[0]?.n).toBe(12);
+    expect(mutualHidden.resultados).toEqual([]);
+    expect(mutualHidden.valoresDescartados.map((row) => row.codigoEntidad)).toEqual([
+      72614,
+    ]);
+
+    const mutualShown = await api.rankRates({
+      producto: "plazosFijos",
+      buscar: "mutual",
+      incluirValoresAtipicos: true,
+    });
+    expect(
+      mutualShown.resultados.map((row) => [row.codigoEntidad, row.atipico]),
+    ).toEqual([[72614, true]]);
+
+    const nacion = await api.rankRates({
+      producto: "plazosFijos",
+      buscar: "nacion",
+    });
+    expect(nacion.limitesPlausibilidad[0]?.n).toBe(12);
+    expect(nacion.resultados.map((row) => row.codigoEntidad)).toEqual([1]);
+    expect(nacion.valoresDescartados).toEqual([]);
   });
 
   it("ranks one denomination and keeps todas in separate lists", async () => {
@@ -992,7 +1068,8 @@ describe("analisis API", () => {
     expect(pesos.ofertasSinDenominacion).toBe(1);
     expect(pesos.ofertasOtraDenominacion).toBe(0);
     expect(pesos.notaDenominacion).toContain("no se trata como pesos");
-    expect(pesos.rankings.map((slice) => slice.denominacion)).toEqual(["pesos"]);
+    expect(pesos.rankings).toEqual([]);
+    expect(pesos.denominacionImplicita).toBe(false);
 
     const dollars = await api.rankRates({
       producto: "prestamosPersonales",
@@ -1002,9 +1079,8 @@ describe("analisis API", () => {
     expect(dollars.limitesPlausibilidad.map((limit) => limit.grupo)).toEqual([
       "dolares",
     ]);
-    expect(dollars.rankings[0]?.resultados.map((row) => row.codigoEntidad)).toEqual([
-      4, 3,
-    ]);
+    expect(dollars.rankings).toEqual([]);
+    expect(dollars.denominacionImplicita).toBe(false);
 
     const all = await api.rankRates({
       producto: "prestamosPersonales",
@@ -1036,14 +1112,15 @@ describe("analisis API", () => {
 
     const cards = await api.rankRates({ producto: "tarjetas" });
     expect(cards.notaDenominacion).toContain("no publican denominacion");
-    expect(cards.rankings[0]?.implicita).toBe(true);
+    expect(cards.rankings).toEqual([]);
+    expect(cards.denominacionImplicita).toBe(true);
     expect(cards.ofertasSinDenominacion).toBe(0);
     expect(cards.resultados.map((row) => row.codigoEntidad)).toEqual([15, 14]);
 
     const cardsUva = await api.rankRates({ producto: "tarjetas", denominacion: "uva" });
     expect(cardsUva.resultados).toEqual([]);
-    expect(cardsUva.rankings[0]?.denominacion).toBe("uva");
-    expect(cardsUva.rankings[0]?.implicita).toBe(false);
+    expect(cardsUva.rankings).toEqual([]);
+    expect(cardsUva.denominacionImplicita).toBe(false);
 
     const cardsAll = await api.rankRates({
       producto: "tarjetas",
@@ -1105,6 +1182,43 @@ describe("analisis API", () => {
     );
   });
 
+  it("prices an input TEA against CER without querying series 12 and rejects dual rates", async () => {
+    const { client, getJson } = mockClient();
+    const api = createAnalisisApi(client, { now: () => NOW });
+    const result = await api.realFixedTermRate({
+      tasaEfectivaAnual: 43.2802,
+      desde: "2026-09-01",
+      hasta: "2026-10-01",
+    });
+
+    expect(realRateResponseSchema.parse(result)).toMatchObject({
+      fuenteNominal: "input-tea",
+      dias: 30,
+      baseDias: 365,
+      tasaEfectivaAnual: 43.2802,
+      tasaNominalAnual: 36.5,
+      tasaNominalPeriodo: 3,
+      series: {
+        inflacion: { idVariable: 30, desde: { fecha: "2026-09-01" } },
+        nominal: null,
+      },
+    });
+    expect(result.formula).toContain("tasa_efectiva_del_periodo");
+    expect(getJson).not.toHaveBeenCalledWith(
+      "/estadisticas/v4.0/Monetarias",
+      expect.objectContaining({ idVariable: 12 }),
+      undefined,
+    );
+
+    await expect(
+      api.realFixedTermRate({
+        tasaNominalAnual: 30,
+        tasaEfectivaAnual: 35,
+        plazoDias: 30,
+      }),
+    ).rejects.toMatchObject({ kind: "UNSUPPORTED_CAPABILITY" });
+  });
+
   it("uses series 12 when the nominal rate is omitted", async () => {
     const { client, getJson } = mockClient();
     const api = createAnalisisApi(client, { now: () => NOW });
@@ -1128,13 +1242,18 @@ describe("analisis API", () => {
   });
 
   it("defaults the window to 30 days ending on the latest CER", async () => {
-    const { client } = mockClient();
+    const { client, getJson } = mockClient();
     const api = createAnalisisApi(client, { now: () => NOW });
     const result = await api.realFixedTermRate();
     expect(result.desde).toBe("2026-09-27");
     expect(result.hasta).toBe(TODAY);
     expect(result.dias).toBe(30);
     expect(result.fuenteNominal).toBe("serie");
+    expect(
+      getJson.mock.calls.filter(
+        ([path]) => path === "/estadisticas/v4.0/Monetarias/30",
+      ),
+    ).toHaveLength(2);
   });
 
   it("fails when the series identity or a CER date does not match", async () => {
@@ -1178,19 +1297,25 @@ describe("analisis API", () => {
     const snapshot = await api.macroSnapshot({ idioma: "es-AR", signal: undefined });
 
     expect(snapshotResponseSchema.parse(snapshot).fechaConsulta).toBe(TODAY);
+    expect(snapshot.parcial).toBe(false);
+    expect(snapshot.errores).toEqual({});
     expect(snapshot.indicadores.tipoCambio).toMatchObject({
       idVariable: 5,
       vigente: true,
       advertencia: null,
     });
     for (const indicator of Object.values(snapshot.indicadores)) {
+      expect(indicator).not.toBeNull();
+      if (!indicator) {
+        continue;
+      }
       expect(indicator.fechaUltimaObservacion).toBe(indicator.ultimo.fecha);
       expect(indicator.diasDesdeUltimaObservacion).toBe(
         daysBetween(indicator.ultimo.fecha, snapshot.fechaConsulta),
       );
     }
-    expect(snapshot.indicadores.reservasInternacionales.idVariable).toBe(1);
-    expect(snapshot.indicadores.baseMonetaria.idVariable).toBe(15);
+    expect(snapshot.indicadores.reservasInternacionales?.idVariable).toBe(1);
+    expect(snapshot.indicadores.baseMonetaria?.idVariable).toBe(15);
     const policy = snapshot.indicadores.tasaPolitica;
     expect(policy).toMatchObject({
       idVariable: 160,
@@ -1201,21 +1326,90 @@ describe("analisis API", () => {
       anterior: { fecha: "2025-07-08", valor: 28 },
       variacion: 1,
     });
-    expect(policy.diasDesdeUltimaObservacion).toBeGreaterThan(21);
-    expect(policy.advertencia).toContain("No se reemplaza por TAMAR");
+    expect(policy?.diasDesdeUltimaObservacion).toBeGreaterThan(21);
+    expect(policy?.advertencia).toContain("No se reemplaza por TAMAR");
     expect(getJson).toHaveBeenCalledWith(
       "/estadisticas/v4.0/Monetarias/5",
       expect.objectContaining({ desde: "2026-09-12", hasta: TODAY }),
       expect.objectContaining({ locale: "es-AR" }),
+    );
+    expect(getJson).toHaveBeenCalledTimes(8);
+    expect(getJson).not.toHaveBeenCalledWith(
+      "/estadisticas/v4.0/Monetarias/160",
+      expect.objectContaining({ hasta: TODAY }),
+      expect.anything(),
     );
 
     const englishApi = createAnalisisApi(mockClient(english).client, {
       now: () => NOW,
     });
     const translated = await englishApi.macroSnapshot();
-    expect(translated.indicadores.tipoCambio.descripcion).toBe(
+    expect(translated.indicadores.tipoCambio?.descripcion).toBe(
       "Wholesale Exchange Rate",
     );
+  });
+
+  it("degrades macroSnapshot partially when one series fails, and rejects on total failure or cancel", async () => {
+    const { client: partialClient } = mockClient();
+    const baseImpl = partialClient.getJson.getMockImplementation();
+    partialClient.getJson.mockImplementation(async (path, query) => {
+      if (path === "/estadisticas/v4.0/Monetarias/160") {
+        throw new DomainApiError({
+          kind: "HTTP_ERROR",
+          message: "BCRA API returned HTTP 500.",
+          source: "bcra",
+          statusCode: 500,
+        });
+      }
+      return baseImpl?.(path, query);
+    });
+
+    const partial = await createAnalisisApi(partialClient, {
+      now: () => NOW,
+    }).macroSnapshot();
+    expect(snapshotResponseSchema.parse(partial).parcial).toBe(true);
+    expect(partial.indicadores.tipoCambio).not.toBeNull();
+    expect(partial.indicadores.tasaPolitica).toBeNull();
+    expect(partial.errores).toEqual({
+      tasaPolitica: {
+        idVariable: 160,
+        kind: "HTTP_ERROR",
+        message: "BCRA API returned HTTP 500.",
+      },
+    });
+
+    const allFailed = createAnalisisApi(
+      {
+        getJson: vi.fn().mockRejectedValue(
+          new DomainApiError({
+            kind: "HTTP_ERROR",
+            message: "BCRA down",
+            source: "bcra",
+            statusCode: 503,
+          }),
+        ),
+      },
+      { now: () => NOW },
+    );
+    await expect(allFailed.macroSnapshot()).rejects.toMatchObject({
+      kind: "HTTP_ERROR",
+    });
+
+    const cancelled = createAnalisisApi(
+      {
+        getJson: vi.fn().mockRejectedValue(
+          new DomainApiError({
+            kind: "CANCELLED",
+            message: "cancelled",
+            source: "bcra",
+          }),
+        ),
+      },
+      { now: () => NOW },
+    );
+    await expect(cancelled.macroSnapshot()).rejects.toMatchObject({
+      kind: "CANCELLED",
+    });
   });
 });
 
@@ -1240,5 +1434,22 @@ describe("analisis input schema", () => {
     expect(realRateInputSchema.safeParse({ tasaNominalAnual: "36.5" }).success).toBe(
       false,
     );
+    expect(
+      realRateInputSchema.safeParse({
+        desde: "2010-01-01",
+        hasta: "2026-10-01",
+      }).success,
+    ).toBe(false);
+    expect(
+      realRateInputSchema.safeParse({
+        tasaNominalAnual: 30,
+        tasaEfectivaAnual: 35,
+      }).success,
+    ).toBe(false);
+    expect(
+      realRateInputSchema.safeParse({
+        tasaEfectivaAnual: 43.2802,
+      }).success,
+    ).toBe(true);
   });
 });

@@ -11,6 +11,8 @@ import { successOutputSchema, toolError, toolSuccess } from "./response.js";
 
 const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
   openWorldHint: true,
 };
 

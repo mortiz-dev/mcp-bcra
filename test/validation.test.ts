@@ -9,9 +9,14 @@ import { fxQuoteByCurrencySchema } from "../src/domains/estadisticasCambiarias/s
 import { transparenciaProductInputSchema } from "../src/domains/transparencia/schemas.js";
 
 describe("tool input validation", () => {
-  it("requires exactly 11 numeric CUIT/CUIL/CDI characters", () => {
-    expect(clientIdSchema.safeParse({ clientId: "20123456789" }).success).toBe(true);
-    expect(clientIdSchema.safeParse({ clientId: "20-12345678-9" }).success).toBe(false);
+  it("requires 11 numeric CUIT/CUIL/CDI characters with a valid Modulo 11 check digit", () => {
+    expect(clientIdSchema.safeParse({ clientId: "20123456786" }).success).toBe(true);
+    expect(clientIdSchema.safeParse({ clientId: "27123456780" }).success).toBe(true);
+    expect(clientIdSchema.safeParse({ clientId: "30123456781" }).success).toBe(true);
+    expect(clientIdSchema.safeParse({ clientId: "23000000019" }).success).toBe(true);
+    expect(clientIdSchema.safeParse({ clientId: "20123456789" }).success).toBe(false);
+    expect(clientIdSchema.safeParse({ clientId: "20000000010" }).success).toBe(false);
+    expect(clientIdSchema.safeParse({ clientId: "20-12345678-6" }).success).toBe(false);
     expect(clientIdSchema.safeParse({ clientId: "123" }).success).toBe(false);
   });
 

@@ -1,5 +1,12 @@
+import { manifest } from "../../manifest.js";
 import { DomainApiError, isDomainApiError } from "./errors.js";
 import { RequestGate } from "./requestGate.js";
+import {
+  buildCacheKey,
+  type CacheResult,
+  isCacheableBcraPath,
+  ResponseCache,
+} from "./responseCache.js";
 
 export type QueryValue = string | number | boolean | undefined;
 export type BcraLocale = "es-AR" | "en-US";
@@ -37,19 +44,26 @@ export type BcraHttpClientConfig = {
   minIntervalMs?: number;
   maxRetries?: number;
   maxQueue?: number;
+  cacheTtlMs?: number;
+  maxCacheEntries?: number;
+  maxCacheBytes?: number;
   random?: () => number;
   now?: () => number;
 };
 
 const BASE_URL = new URL("https://api.bcra.gob.ar");
 const DOCUMENT_BASE_URL = new URL("https://www.bcra.gob.ar");
-const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const ERROR_BODY_MAX_BYTES = 32 * 1024;
 const DEFAULT_MAX_CONCURRENCY = 4;
 const DEFAULT_RATE_LIMIT_PER_SECOND = 5;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_MAX_QUEUE = 32;
+const DEFAULT_CACHE_TTL_MS = 300_000;
+const MAX_CACHE_TTL_MS = 3_600_000;
+const DEFAULT_MAX_CACHE_ENTRIES = 64;
+const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_RETRY_AFTER_MS = 60_000;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -216,6 +230,24 @@ const readHttpErrorDetails = async (response: Response): Promise<unknown> => {
   }
 };
 
+const formatHttpErrorMessage = (
+  status: number,
+  attempt: number,
+  maxRetries: number,
+): string => {
+  if (RETRYABLE_STATUSES.has(status)) {
+    const retried = attempt > 0 ? ` after ${attempt} retries` : "";
+    return `BCRA API returned HTTP ${status}${retried}. HTTP 429, 502, 503 and 504 are retried up to ${maxRetries} times.`;
+  }
+  if (status === 404) {
+    return "BCRA API returned HTTP 404 (no records found for the requested identifier, date or parameters).";
+  }
+  if (status >= 400 && status < 500) {
+    return `BCRA API rejected the request with HTTP ${status}. Verify the parameters or date range.`;
+  }
+  return `BCRA API returned HTTP ${status}.`;
+};
+
 export const createBcraHttpClient = (
   config: BcraHttpClientConfig = {},
 ): BcraHttpClient => {
@@ -241,6 +273,9 @@ export const createBcraHttpClient = (
   );
   const minIntervalMs = config.minIntervalMs ?? Math.ceil(1000 / ratePerSecond);
   const maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const cacheTtlMs =
+    config.cacheTtlMs ??
+    boundedEnvInt("BCRA_CACHE_TTL_MS", DEFAULT_CACHE_TTL_MS, 0, MAX_CACHE_TTL_MS);
   const fetchFn = config.fetchFn ?? globalThis.fetch;
   const random = config.random ?? Math.random;
   const now = config.now ?? Date.now;
@@ -250,40 +285,55 @@ export const createBcraHttpClient = (
     maxQueue: config.maxQueue ?? DEFAULT_MAX_QUEUE,
     now,
   });
+  const cache = new ResponseCache({
+    ttlMs: cacheTtlMs,
+    maxEntries: config.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES,
+    maxBytes: config.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES,
+    now,
+  });
 
-  const request = async (
-    path: string,
-    baseUrl: URL,
+  const executeRequest = async (
+    url: URL,
     format: "json" | "document",
-    query?: Record<string, QueryValue>,
+    timeout: number | (() => number),
+    externalSignal: AbortSignal | undefined,
     opts?: RequestOptions,
-  ): Promise<unknown | Uint8Array> => {
-    const url = buildUrl(path, baseUrl, query);
-    const requestTimeoutMs = opts?.timeoutMs ?? timeoutMs;
-    const deadlineAt = now() + requestTimeoutMs;
+  ): Promise<CacheResult> => {
+    // Shared requests use subscriber timers and consult their deadlines before retrying.
+    const deadlineAt = typeof timeout === "number" ? now() + timeout : timeout;
     const controller = new AbortController();
     let abortKind: "TIMEOUT" | "CANCELLED" | undefined;
     const onExternalAbort = () => {
       if (!abortKind) {
         abortKind = "CANCELLED";
-        controller.abort(opts?.signal?.reason);
+        controller.abort(externalSignal?.reason);
       }
     };
-    if (opts?.signal?.aborted) {
+    if (externalSignal?.aborted) {
       onExternalAbort();
     } else {
-      opts?.signal?.addEventListener("abort", onExternalAbort, { once: true });
+      externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     }
-    const timeout = setTimeout(() => {
-      if (!abortKind) {
-        abortKind = "TIMEOUT";
-        controller.abort(new Error("BCRA request deadline exceeded"));
-      }
-    }, requestTimeoutMs);
+    const timer =
+      typeof timeout === "number"
+        ? setTimeout(() => {
+            if (!abortKind) {
+              abortKind = "TIMEOUT";
+              controller.abort(new Error("BCRA request deadline exceeded"));
+            }
+          }, timeout)
+        : undefined;
 
     try {
       for (let attempt = 0; ; attempt += 1) {
         const release = await gate.acquire(controller.signal);
+        let slotReleased = false;
+        const releaseSlot = () => {
+          if (!slotReleased) {
+            slotReleased = true;
+            release();
+          }
+        };
         let response: Response;
         try {
           response = await fetchFn(url, {
@@ -293,6 +343,7 @@ export const createBcraHttpClient = (
                 format === "json"
                   ? "application/json"
                   : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "User-Agent": `${manifest.name}/${manifest.version}`,
               ...(opts?.locale ? { "Accept-Language": opts.locale } : {}),
             },
             redirect: "manual",
@@ -318,8 +369,10 @@ export const createBcraHttpClient = (
             const delayMs =
               retryAfterMs ?? Math.round(exponentialMs * (0.5 + random() / 2));
             await response.body?.cancel();
-            release();
-            if (delayMs >= deadlineAt - now()) {
+            releaseSlot();
+            const retryDeadline =
+              typeof deadlineAt === "function" ? deadlineAt() : deadlineAt;
+            if (delayMs >= retryDeadline - now()) {
               throw new DomainApiError({
                 kind: "HTTP_ERROR",
                 message: `BCRA API returned HTTP ${response.status}`,
@@ -334,10 +387,9 @@ export const createBcraHttpClient = (
 
           if (!response.ok) {
             const details = await readHttpErrorDetails(response);
-            const retried = attempt > 0 ? ` after ${attempt} retries` : "";
             throw new DomainApiError({
               kind: "HTTP_ERROR",
-              message: `BCRA API returned HTTP ${response.status}${retried}. HTTP 429, 502, 503 and 504 are retried up to ${maxRetries} times.`,
+              message: formatHttpErrorMessage(response.status, attempt, maxRetries),
               source: "bcra",
               statusCode: response.status,
               details,
@@ -348,7 +400,7 @@ export const createBcraHttpClient = (
           const { bytes } = await readBody(response, maxResponseBytes, false);
           if (bytes.length === 0) {
             if (opts?.allowEmptyBody) {
-              return null;
+              return { value: null, bytes: 0 };
             }
             throw new DomainApiError({
               kind: "UPSTREAM_EMPTY_BODY",
@@ -358,10 +410,13 @@ export const createBcraHttpClient = (
             });
           }
           if (format === "document") {
-            return bytes;
+            return { value: bytes, bytes: bytes.byteLength };
           }
           try {
-            return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+            return {
+              value: JSON.parse(new TextDecoder().decode(bytes)) as unknown,
+              bytes: bytes.byteLength,
+            };
           } catch {
             throw new DomainApiError({
               kind: "UPSTREAM_INVALID_JSON",
@@ -371,7 +426,7 @@ export const createBcraHttpClient = (
             });
           }
         } finally {
-          release();
+          releaseSlot();
         }
       }
     } catch (error) {
@@ -380,7 +435,7 @@ export const createBcraHttpClient = (
           kind: abortKind,
           message:
             abortKind === "TIMEOUT"
-              ? `BCRA API timed out after ${requestTimeoutMs}ms. HTTP 429, 502, 503 and 504 are retried; a timeout is not. Retry the call or set BCRA_HTTP_TIMEOUT_MS up to 60000.`
+              ? `BCRA API timed out after ${timeout}ms. HTTP 429, 502, 503 and 504 are retried; a timeout is not. Retry the call or set BCRA_HTTP_TIMEOUT_MS up to 60000.`
               : "BCRA API request was cancelled",
           source: "bcra",
         });
@@ -394,9 +449,38 @@ export const createBcraHttpClient = (
         source: "bcra",
       });
     } finally {
-      clearTimeout(timeout);
-      opts?.signal?.removeEventListener("abort", onExternalAbort);
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
+  };
+
+  const request = async (
+    path: string,
+    baseUrl: URL,
+    format: "json" | "document",
+    query?: Record<string, QueryValue>,
+    opts?: RequestOptions,
+  ): Promise<unknown | Uint8Array> => {
+    const url = buildUrl(path, baseUrl, query);
+    const requestTimeoutMs = opts?.timeoutMs ?? timeoutMs;
+    if (cacheTtlMs > 0 && isCacheableBcraPath(format, url.pathname)) {
+      const key = buildCacheKey(format, url, opts?.locale, opts?.allowEmptyBody);
+      return cache.getOrFetch(
+        key,
+        format,
+        { signal: opts?.signal, timeoutMs: requestTimeoutMs },
+        (sharedSignal, retryDeadline) =>
+          executeRequest(url, format, retryDeadline, sharedSignal, opts),
+      );
+    }
+    const result = await executeRequest(
+      url,
+      format,
+      requestTimeoutMs,
+      opts?.signal,
+      opts,
+    );
+    return result.value;
   };
 
   return {

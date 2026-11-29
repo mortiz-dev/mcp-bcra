@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { BcraApiContext, BcraHttpClient } from "../../shared/http/bcraClient.js";
-import { DomainApiError } from "../../shared/http/errors.js";
+import { DomainApiError, isDomainApiError } from "../../shared/http/errors.js";
 import { createEstadisticasApi } from "../estadisticas/api.js";
 import {
   createTransparenciaApi,
@@ -9,10 +9,13 @@ import {
 import {
   addDays,
   applyRankingFilters,
+  argentinaDate,
   computeRealRate,
+  computeRealRateFromTea,
   DAY_COUNT_BASIS,
   DEFAULT_TERM_DAYS,
   daysBetween,
+  discardedMatchingSearch,
   type Observation,
   observationOn,
   observationOnOrBefore,
@@ -22,6 +25,7 @@ import {
   partitionByPlausibility,
   type RankedOffer,
   REAL_RATE_FORMULA,
+  REAL_RATE_TEA_FORMULA,
   rankOffers,
   readObservations,
   readOffers,
@@ -29,7 +33,6 @@ import {
   SERIES,
   type SeriesSpec,
   splitByDenomination,
-  utcDate,
   type VariableMeta,
   variation,
 } from "./compute.js";
@@ -108,8 +111,12 @@ export const createAnalisisApi = (
 
   const loadTail = async (spec: SeriesSpec, context?: BcraApiContext) => {
     const meta = await catalog(spec, context);
-    const today = utcDate(now());
-    let points = await history(spec, addDays(today, -45), today, context);
+    const today = argentinaDate(now());
+    const windowStart = addDays(today, -45);
+    let points =
+      meta.ultFechaInformada >= windowStart
+        ? await history(spec, windowStart, today, context)
+        : [];
     if (points.length === 0) {
       points = await history(
         spec,
@@ -185,7 +192,7 @@ export const createAnalisisApi = (
       const parsed = readOffers(response, spec);
       const orden = params.orden ?? spec.defaultOrden;
       const modo = params.modo ?? "entidad";
-      const limit = params.limit ?? 100;
+      const limit = params.limit ?? 25;
       const incluirTasasCero = params.incluirTasasCero ?? false;
       const incluirValoresAtipicos = params.incluirValoresAtipicos ?? false;
       const denominacion = params.denominacion ?? "pesos";
@@ -194,8 +201,7 @@ export const createAnalisisApi = (
         plazoDesde: plazoMinimoInvertirDesde,
         plazoHasta: plazoMinimoInvertirHasta,
       });
-      const searched = offersMatchingSearch(filtered.offers, params.buscar);
-      const split = splitByDenomination(searched, spec.denomination);
+      const split = splitByDenomination(filtered.offers, spec.denomination);
       const ofertasOtraDenominacion = [...split.otras.values()].reduce(
         (count, rows) => count + rows.length,
         0,
@@ -215,9 +221,10 @@ export const createAnalisisApi = (
           ...offer,
           atipico: atypical.has(offer),
         }));
+        const matched = offersMatchingSearch(tagged, params.buscar);
         const rankable = incluirValoresAtipicos
-          ? tagged
-          : tagged.filter((offer) => !offer.atipico);
+          ? matched
+          : matched.filter((offer) => !offer.atipico);
         const { ranked, total } = rankOffers(rankable, {
           modo,
           orden,
@@ -230,7 +237,9 @@ export const createAnalisisApi = (
           total,
           truncado: total > ranked.length,
           limitesPlausibilidad: plausibility.limits,
-          valoresDescartados: incluirValoresAtipicos ? [] : plausibility.discarded,
+          valoresDescartados: incluirValoresAtipicos
+            ? []
+            : discardedMatchingSearch(plausibility.discarded, params.buscar),
           resultados: ranked.map((row, index) => ({
             posicion: index + 1,
             codigoEntidad: row.codigoEntidad,
@@ -284,10 +293,11 @@ export const createAnalisisApi = (
                   implicita: false,
                 },
               ];
-      const rankings = slices.map((slice) =>
+      const computedSlices = slices.map((slice) =>
         rankSlice(slice.label, slice.offers, slice.implicita),
       );
-      const primary = denominacion === "todas" ? null : (rankings[0] ?? null);
+      const isAllDenominations = denominacion === "todas";
+      const primary = isAllDenominations ? null : (computedSlices[0] ?? null);
       return {
         producto,
         modo,
@@ -305,7 +315,7 @@ export const createAnalisisApi = (
         ofertasFueraDePlazo: filtered.ofertasFueraDePlazo,
         ofertasSinDenominacion: split.sinDenominacion.length,
         ofertasOtraDenominacion,
-        ofertasDenominacionInferida: searched.filter(
+        ofertasDenominacionInferida: filtered.offers.filter(
           (offer) => offer.denominacionInferida === true,
         ).length,
         excluyeTasasCero: !incluirTasasCero,
@@ -323,7 +333,8 @@ export const createAnalisisApi = (
           plazoMinimoInvertirDesde: plazoMinimoInvertirDesde ?? null,
           plazoMinimoInvertirHasta: plazoMinimoInvertirHasta ?? null,
         },
-        rankings,
+        rankings: isAllDenominations ? computedSlices : [],
+        denominacionImplicita: primary?.implicita ?? false,
         limitesPlausibilidad: primary?.limitesPlausibilidad ?? [],
         valoresDescartados: primary?.valoresDescartados ?? [],
         total: primary?.total ?? 0,
@@ -333,24 +344,49 @@ export const createAnalisisApi = (
     },
 
     async realFixedTermRate(params: RealRateInput = {}, context?: BcraApiContext) {
-      const cerMeta = await catalog(SERIES.cer, context);
-      const today = utcDate(now());
+      if (
+        params.tasaNominalAnual !== undefined &&
+        params.tasaEfectivaAnual !== undefined
+      ) {
+        throw new DomainApiError({
+          kind: "UNSUPPORTED_CAPABILITY",
+          message: "Provide either tasaNominalAnual or tasaEfectivaAnual, not both",
+          source: "mcp-bcra",
+        });
+      }
+      const today = argentinaDate(now());
       let desde = params.desde;
       let hasta = params.hasta;
       let dias = params.plazoDias;
+      let preloadedCerMeta: VariableMeta | undefined;
+      let preloadedCerDesde: Observation | undefined;
+      let preloadedCerHasta: Observation | undefined;
 
-      if (!desde || !hasta) {
-        if (desde && dias !== undefined) {
-          hasta = addDays(desde, dias);
-        } else if (hasta && dias !== undefined) {
-          desde = addDays(hasta, -dias);
-        } else {
-          const recent = await history(SERIES.cer, addDays(today, -14), today, context);
-          const latest = recent[0] ?? noObservations(SERIES.cer.id);
-          hasta = latest.fecha;
-          dias = dias ?? DEFAULT_TERM_DAYS;
-          desde = addDays(hasta, -dias);
-        }
+      if (!desde && !hasta) {
+        const [meta, initialRecent] = await Promise.all([
+          catalog(SERIES.cer, context),
+          history(SERIES.cer, addDays(today, -14), today, context),
+        ]);
+        preloadedCerMeta = meta;
+        const recent =
+          initialRecent.length > 0
+            ? initialRecent
+            : await history(
+                SERIES.cer,
+                addDays(meta.ultFechaInformada, -14),
+                meta.ultFechaInformada,
+                context,
+              );
+        const latest = recent[0] ?? noObservations(SERIES.cer.id);
+        hasta = latest.fecha;
+        dias = dias ?? DEFAULT_TERM_DAYS;
+        desde = addDays(hasta, -dias);
+        preloadedCerHasta = latest;
+        preloadedCerDesde = recent.find((point) => point.fecha === desde);
+      } else if (desde && !hasta && dias !== undefined) {
+        hasta = addDays(desde, dias);
+      } else if (hasta && !desde && dias !== undefined) {
+        desde = addDays(hasta, -dias);
       }
 
       if (desde === undefined || hasta === undefined) {
@@ -360,29 +396,77 @@ export const createAnalisisApi = (
           source: "bcra",
         });
       }
-      const termDays = daysBetween(desde, hasta);
-      const cerDesde = observationOn(
-        await history(SERIES.cer, desde, desde, context),
-        desde,
-      );
-      // CER can already publish a date the API still rejects as `desde`.
-      // A range that starts a few days earlier returns that observation.
-      const cerHasta = observationOn(
-        await history(SERIES.cer, addDays(hasta, -5), hasta, context),
-        hasta,
-      );
 
-      let nominalMeta: VariableMeta | null = null;
-      let nominalPoint: Observation | null = null;
-      let tna = params.tasaNominalAnual;
-      if (tna === undefined) {
-        nominalMeta = await catalog(SERIES.plazoFijo30, context);
-        nominalPoint = observationOnOrBefore(
-          await history(SERIES.plazoFijo30, addDays(desde, -20), desde, context),
-          desde,
-        );
-        tna = nominalPoint.valor;
+      const resolvedDesde = desde;
+      const resolvedHasta = hasta;
+      const termDays = daysBetween(resolvedDesde, resolvedHasta);
+      const needsSeriesNominal =
+        params.tasaNominalAnual === undefined && params.tasaEfectivaAnual === undefined;
+      const [cerMeta, cerDesde, cerHasta, nominalLoaded] = await Promise.all([
+        preloadedCerMeta
+          ? Promise.resolve(preloadedCerMeta)
+          : catalog(SERIES.cer, context),
+        preloadedCerDesde
+          ? Promise.resolve(preloadedCerDesde)
+          : history(SERIES.cer, resolvedDesde, resolvedDesde, context).then((points) =>
+              observationOn(points, resolvedDesde),
+            ),
+        preloadedCerHasta
+          ? Promise.resolve(preloadedCerHasta)
+          : // CER can already publish a date the API still rejects as `desde`.
+            // A range that starts a few days earlier returns that observation.
+            history(
+              SERIES.cer,
+              addDays(resolvedHasta, -5),
+              resolvedHasta,
+              context,
+            ).then((points) => observationOn(points, resolvedHasta)),
+        needsSeriesNominal
+          ? Promise.all([
+              catalog(SERIES.plazoFijo30, context),
+              history(
+                SERIES.plazoFijo30,
+                addDays(resolvedDesde, -20),
+                resolvedDesde,
+                context,
+              ).then((points) => observationOnOrBefore(points, resolvedDesde)),
+            ])
+          : Promise.resolve(null),
+      ]);
+
+      const nominalMeta = nominalLoaded?.[0] ?? null;
+      const nominalPoint = nominalLoaded?.[1] ?? null;
+      if (params.tasaEfectivaAnual !== undefined) {
+        const teaRates = computeRealRateFromTea({
+          teaPercent: params.tasaEfectivaAnual,
+          dias: termDays,
+          cerDesde: cerDesde.valor,
+          cerHasta: cerHasta.valor,
+        });
+        return {
+          ...teaRates,
+          fuenteNominal: "input-tea" as const,
+          dias: termDays,
+          baseDias: DAY_COUNT_BASIS,
+          desde: resolvedDesde,
+          hasta: resolvedHasta,
+          formula: REAL_RATE_TEA_FORMULA,
+          series: {
+            inflacion: {
+              ...describeSeries(cerMeta),
+              desde: cerDesde,
+              hasta: cerHasta,
+            },
+            nominal: null,
+          },
+          nota: REAL_RATE_NOTE,
+        };
       }
+
+      const tna =
+        params.tasaNominalAnual ??
+        nominalPoint?.valor ??
+        noObservations(SERIES.plazoFijo30.id);
 
       const rates = computeRealRate({
         tnaPercent: tna,
@@ -399,8 +483,8 @@ export const createAnalisisApi = (
             : ("input" as const),
         dias: termDays,
         baseDias: DAY_COUNT_BASIS,
-        desde,
-        hasta,
+        desde: resolvedDesde,
+        hasta: resolvedHasta,
         ...rates,
         formula: REAL_RATE_FORMULA,
         series: {
@@ -412,7 +496,7 @@ export const createAnalisisApi = (
           nominal: nominalMeta
             ? {
                 ...describeSeries(nominalMeta),
-                fecha: nominalPoint?.fecha ?? desde,
+                fecha: nominalPoint?.fecha ?? resolvedDesde,
                 valor: nominalPoint?.valor ?? tna,
               }
             : null,
@@ -422,21 +506,72 @@ export const createAnalisisApi = (
     },
 
     async macroSnapshot(context?: BcraApiContext) {
-      const today = utcDate(now());
-      const [tipoCambio, reservas, baseMonetaria, tasaPolitica] = await Promise.all([
-        loadTail(SERIES.tipoCambio, context),
-        loadTail(SERIES.reservas, context),
-        loadTail(SERIES.baseMonetaria, context),
-        loadTail(SERIES.tasaPolitica, context),
-      ]);
+      const today = argentinaDate(now());
+      const specs = [
+        ["tipoCambio", SERIES.tipoCambio, "otro"],
+        ["reservasInternacionales", SERIES.reservas, "otro"],
+        ["baseMonetaria", SERIES.baseMonetaria, "otro"],
+        ["tasaPolitica", SERIES.tasaPolitica, "tasaPolitica"],
+      ] as const;
+      const settled = await Promise.allSettled(
+        specs.map(([, spec]) => loadTail(spec, context)),
+      );
+      for (const result of settled) {
+        if (
+          result.status === "rejected" &&
+          isDomainApiError(result.reason) &&
+          result.reason.kind === "CANCELLED"
+        ) {
+          throw result.reason;
+        }
+      }
+
+      const indicadores = {
+        tipoCambio: null as ReturnType<typeof toIndicator> | null,
+        reservasInternacionales: null as ReturnType<typeof toIndicator> | null,
+        baseMonetaria: null as ReturnType<typeof toIndicator> | null,
+        tasaPolitica: null as ReturnType<typeof toIndicator> | null,
+      };
+      const errores: Record<
+        string,
+        { idVariable: number; kind: string; message: string }
+      > = {};
+      let firstFailure: unknown;
+
+      for (let index = 0; index < specs.length; index += 1) {
+        const entry = specs[index];
+        const result = settled[index];
+        if (!entry || !result) {
+          continue;
+        }
+        const [key, spec, role] = entry;
+        if (result.status === "fulfilled") {
+          indicadores[key] = toIndicator(result.value, today, role);
+        } else {
+          firstFailure ??= result.reason;
+          errores[key] = isDomainApiError(result.reason)
+            ? {
+                idVariable: spec.id,
+                kind: result.reason.kind,
+                message: result.reason.message,
+              }
+            : {
+                idVariable: spec.id,
+                kind: "UNKNOWN",
+                message: "Unexpected internal error",
+              };
+        }
+      }
+
+      if (Object.keys(errores).length === specs.length) {
+        throw firstFailure;
+      }
+
       return {
         fechaConsulta: today,
-        indicadores: {
-          tipoCambio: toIndicator(tipoCambio, today, "otro"),
-          reservasInternacionales: toIndicator(reservas, today, "otro"),
-          baseMonetaria: toIndicator(baseMonetaria, today, "otro"),
-          tasaPolitica: toIndicator(tasaPolitica, today, "tasaPolitica"),
-        },
+        parcial: Object.keys(errores).length > 0,
+        indicadores,
+        errores,
       };
     },
   };

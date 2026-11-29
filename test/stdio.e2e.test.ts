@@ -30,6 +30,12 @@ describe.runIf(runStdio)("packaged stdio transport", () => {
       expect(tools).toHaveLength(16);
       expect(tools.some((tool) => tool.name === "get-bcra-metodologia")).toBe(true);
       expect(tools.some((tool) => tool.name === "get-bcra-snapshot-macro")).toBe(true);
+
+      const { resources } = await client.listResources();
+      expect(resources).toHaveLength(3);
+
+      const { prompts } = await client.listPrompts();
+      expect(prompts).toHaveLength(3);
     } finally {
       await client.close();
     }

@@ -36,7 +36,7 @@ export const toolError = (error: unknown): ToolHandlerResult => {
         ok: false as const,
         error: {
           kind: "UNKNOWN",
-          message: error instanceof Error ? error.message : "Unexpected error",
+          message: "Unexpected internal error",
           source: "mcp-bcra",
         },
       };

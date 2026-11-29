@@ -17,7 +17,7 @@ export const registerAnalisisTools = (server: McpServer, api: AnalisisApi): void
     {
       title: "Ranking de tasas por entidad",
       description:
-        "Úsala para comparar bancos: quién paga más un plazo fijo o cobra menos un préstamo o una tarjeta. Ordena las tasas de Transparencia dentro de una sola denominación. El default es pesos. denominacion acepta pesos, uva, dolares, euros o todas. todas devuelve un ranking separado por moneda en rankings y deja resultados vacío. En plazos fijos denominacion viene vacía: se infiere del nombre del producto (UVA; dolar, dólar, USD o u$s; euro, euros, EUR o €; si no, pesos), la fila lleva denominacionInferida true y se ve el nombre usado. Una denominacion publicada gana. Si esa publicada no coincide con el nombre, posibleInconsistenciaDenominacion es true y se informa el motivo. En préstamos, una fila sin denominacion no es pesos. Las tarjetas no publican denominacion: el catálogo entero es pesos con implicita true. Por defecto excluye tasas nulas y ceros del campo de orden; incluirTasasCero las vuelve a incluir. Un CFT distinto de cero se conserva aunque otra tasa de la misma oferta sea 0. También aparta, dentro de la denominación, tasas fuera de un intervalo de plausibilidad (z modificado 3.5; si la MAD es 0, IQR o desviación media) y las lista en valoresDescartados. Una tasa igual a una cota mínima positiva (el piso 1 de préstamos y tarjetas) es atípica. incluirValoresAtipicos las incluye con atipico true. En plazos fijos, plazoMinimoInvertirDesde y plazoMinimoInvertirHasta filtran el entero publicado en plazoMinimoInvertirDias. Ese entero no es una cantidad de días: el catálogo vivo trae 0 a 5 y esta tool no lo traduce. No hay filtro por tipo de entidad.",
+        "Úsala para comparar bancos: quién paga más en plazos fijos (TEA mínima) o cobra menos en préstamos (CFT/TEA máxima) o tarjetas (TEA financiación). Ordena una denominación a la vez (default pesos; todas separa por moneda en rankings), excluye ceros y aparta valores atípicos a valoresDescartados (cota mínima 1 en préstamos/tarjetas es atípica). En plazos fijos infiere moneda del nombre si falta y plazoMinimoInvertirDias es un código entero del BCRA, no días. No filtra por tipo de entidad.",
       inputSchema: rankingInputSchema,
       dataSchema: rankingResponseSchema,
     },
@@ -31,7 +31,7 @@ export const registerAnalisisTools = (server: McpServer, api: AnalisisApi): void
     {
       title: "Tasa real de un plazo fijo",
       description:
-        "Úsala para saber si un plazo fijo le gana a la inflación. Compara una TNA (informada o la referencia de depósitos a 30 días, serie 12) con la inflación medida por el CER (serie 30) en un período. Devuelve nominal, inflación, tasa real, series y fórmula. No usa el IPC mensual ni TAMAR ni BADLAR.",
+        "Úsala para saber si un plazo fijo le gana a la inflación. Compara una TNA o una TEA (por ejemplo tasaEfectivaAnualMinima de get-bcra-ranking-tasas), o bien la referencia de depósitos a 30 días (serie 12), con la inflación medida por el CER (serie 30) en un período. Devuelve nominal, efectiva anual, inflación, tasa real, series y fórmula. No usa el IPC mensual ni TAMAR ni BADLAR.",
       inputSchema: realRateInputSchema,
       dataSchema: realRateResponseSchema,
     },
