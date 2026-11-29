@@ -8,10 +8,29 @@ import {
 
 export const seriesExcelInputSchema = z
   .object({
-    idVariable: positiveInt.max(2_147_483_647).optional(),
-    buscar: nonEmptyString.max(120).optional(),
-    limit: z.number().int().safe().min(1).max(100).default(50),
-    offset: boundedOffset.default(0),
+    idVariable: positiveInt
+      .max(2_147_483_647)
+      .optional()
+      .describe("Filtra por identificador exacto idVariable_API del catálogo Excel."),
+    buscar: nonEmptyString
+      .max(120)
+      .optional()
+      .describe(
+        "Texto a buscar en la descripción de la variable (sin distinguir mayúsculas ni tildes).",
+      ),
+    limit: z
+      .number()
+      .int()
+      .safe()
+      .min(1)
+      .max(100)
+      .default(50)
+      .describe(
+        "Cantidad máxima de filas a devolver tras filtrar (1 a 100, default 50).",
+      ),
+    offset: boundedOffset
+      .default(0)
+      .describe("Desplazamiento inicial tras filtrar (default 0)."),
     ...localeInput,
   })
   .strict();

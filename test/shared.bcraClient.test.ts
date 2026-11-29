@@ -7,6 +7,7 @@ afterEach(() => {
   delete process.env.BCRA_HTTP_MAX_RESPONSE_BYTES;
   delete process.env.BCRA_HTTP_MAX_CONCURRENCY;
   delete process.env.BCRA_HTTP_RATE_LIMIT_PER_SECOND;
+  delete process.env.BCRA_CACHE_TTL_MS;
 });
 
 const clientWith = (
@@ -76,7 +77,11 @@ describe("BcraHttpClient", () => {
     expect(init).toMatchObject({
       method: "GET",
       redirect: "manual",
-      headers: { Accept: "application/json", "Accept-Language": "en-US" },
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "en-US",
+        "User-Agent": "mcp-bcra/2.0.0",
+      },
     });
   });
 
@@ -109,13 +114,32 @@ describe("BcraHttpClient", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it("classifies an empty non-2xx body as HTTP_ERROR", async () => {
-    const fetchFn = vi
+  it("classifies an empty non-2xx body as HTTP_ERROR with status-specific guidance", async () => {
+    const fetch404 = vi
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(null, { status: 404 }));
-    await expect(clientWith(fetchFn).getJson("/missing")).rejects.toMatchObject({
+    await expect(clientWith(fetch404).getJson("/missing")).rejects.toMatchObject({
       kind: "HTTP_ERROR",
       statusCode: 404,
+      message: expect.stringContaining("no records found"),
+    });
+
+    const fetch400 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 400 }));
+    await expect(clientWith(fetch400).getJson("/bad")).rejects.toMatchObject({
+      kind: "HTTP_ERROR",
+      statusCode: 400,
+      message: expect.stringContaining("Verify the parameters"),
+    });
+
+    const fetch503 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 503 }));
+    await expect(clientWith(fetch503).getJson("/unavailable")).rejects.toMatchObject({
+      kind: "HTTP_ERROR",
+      statusCode: 503,
+      message: expect.stringContaining("retried up to"),
     });
   });
 
@@ -294,5 +318,31 @@ describe("BcraHttpClient", () => {
     await expect(first).resolves.toEqual({});
     await expect(second).resolves.toEqual({});
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches allowlisted public endpoints and never caches personal or reported-check paths", async () => {
+    const fetchPublic = vi
+      .fn<typeof fetch>()
+      .mockImplementation(
+        async () => new Response('{"status":200,"results":[]}', { status: 200 }),
+      );
+    const cachedClient = clientWith(fetchPublic, { cacheTtlMs: 60_000 });
+    await cachedClient.getJson("/cheques/v1.0/entidades");
+    await cachedClient.getJson("/cheques/v1.0/entidades");
+    expect(fetchPublic).toHaveBeenCalledTimes(1);
+
+    await cachedClient.getJson("/CentralDeDeudores/v1.0/Deudas/20123456789");
+    await cachedClient.getJson("/CentralDeDeudores/v1.0/Deudas/20123456789");
+    expect(fetchPublic).toHaveBeenCalledTimes(3);
+
+    await cachedClient.getJson("/cheques/v1.0/denunciados/11/000123");
+    await cachedClient.getJson("/cheques/v1.0/denunciados/11/000123");
+    expect(fetchPublic).toHaveBeenCalledTimes(5);
+
+    process.env.BCRA_CACHE_TTL_MS = "0";
+    const uncachedClient = clientWith(fetchPublic);
+    await uncachedClient.getJson("/cheques/v1.0/entidades");
+    await uncachedClient.getJson("/cheques/v1.0/entidades");
+    expect(fetchPublic).toHaveBeenCalledTimes(7);
   });
 });

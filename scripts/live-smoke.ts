@@ -29,6 +29,17 @@ const analisis = createAnalisisApi(client);
 const snapshot = await analisis.macroSnapshot();
 const { tipoCambio, reservasInternacionales, baseMonetaria, tasaPolitica } =
   snapshot.indicadores;
+if (
+  snapshot.parcial ||
+  !tipoCambio ||
+  !reservasInternacionales ||
+  !baseMonetaria ||
+  !tasaPolitica
+) {
+  throw new Error(
+    `Live smoke macroSnapshot was partial: ${JSON.stringify(snapshot.errores)}`,
+  );
+}
 console.log(
   `Live smoke OK: snapshot fx=${tipoCambio.ultimo.valor}@${tipoCambio.fechaUltimaObservacion} dias=${tipoCambio.diasDesdeUltimaObservacion} id=${tipoCambio.idVariable} reservas=${reservasInternacionales.ultimo.valor}@${reservasInternacionales.fechaUltimaObservacion} dias=${reservasInternacionales.diasDesdeUltimaObservacion} id=${reservasInternacionales.idVariable} base=${baseMonetaria.ultimo.valor}@${baseMonetaria.fechaUltimaObservacion} dias=${baseMonetaria.diasDesdeUltimaObservacion} id=${baseMonetaria.idVariable} politica=${tasaPolitica.ultimo.valor}@${tasaPolitica.fechaUltimaObservacion} dias=${tasaPolitica.diasDesdeUltimaObservacion} id=${tasaPolitica.idVariable} vigente=${tasaPolitica.vigente}`,
 );

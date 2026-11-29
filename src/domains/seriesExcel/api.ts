@@ -38,6 +38,13 @@ const invalidSpreadsheet = (): DomainApiError =>
 const asText = (value: unknown): string =>
   typeof value === "string" ? value.trim() : "";
 
+const normalizeSearch = (value: string): string =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("es-AR")
+    .trim();
+
 const parseRows = async (bytes: Uint8Array): Promise<SeriesExcelRow[]> => {
   let sheet: SheetData;
   try {
@@ -106,11 +113,11 @@ export const createSeriesExcelApi = (client: BcraHttpClient): SeriesExcelApi => 
     }
     const bytes = await client.getDocument(DOCUMENT_PATH, toRequestOptions(context));
     const all = await parseRows(bytes);
-    const search = params.buscar?.trim().toLocaleLowerCase("es-AR");
+    const search = params.buscar ? normalizeSearch(params.buscar) : "";
     const matches = all.filter(
       (row) =>
         (params.idVariable === undefined || row.idVariable === params.idVariable) &&
-        (!search || row.descripcion.toLocaleLowerCase("es-AR").includes(search)),
+        (!search || normalizeSearch(row.descripcion).includes(search)),
     );
     return {
       sourceUrl: SOURCE_URL,

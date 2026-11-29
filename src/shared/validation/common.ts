@@ -5,9 +5,31 @@ export const int32 = z.number().int().safe().positive().max(2_147_483_647);
 export const positiveInt = z.number().int().safe().positive();
 export const nonNegativeInt = z.number().int().safe().min(0);
 export const boundedOffset = nonNegativeInt.max(1_000_000);
+const CUIT_WEIGHTS = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2] as const;
+
+export const isValidCuitCuilCdi = (value: string): boolean => {
+  if (!/^\d{11}$/.test(value)) {
+    return false;
+  }
+  let sum = 0;
+  for (let index = 0; index < CUIT_WEIGHTS.length; index += 1) {
+    const weight = CUIT_WEIGHTS[index];
+    if (weight === undefined) {
+      return false;
+    }
+    sum += Number(value[index]) * weight;
+  }
+  const mod = sum % 11;
+  const expected = mod === 0 ? 0 : 11 - mod;
+  return expected === Number(value[10]);
+};
+
 export const cuitCuilCdi = z
   .string()
-  .regex(/^\d{11}$/, "Expected an 11-digit CUIT, CUIL or CDI");
+  .regex(/^\d{11}$/, "Expected an 11-digit CUIT, CUIL or CDI")
+  .refine(isValidCuitCuilCdi, {
+    message: "Invalid CUIT, CUIL or CDI check digit (Modulo 11)",
+  });
 export const numericString = z
   .string()
   .trim()
@@ -52,11 +74,10 @@ export const validateDateRange = (
   }
 };
 
-export const paginationInput = {
-  limit: z.number().int().safe().min(1).max(1_000).optional(),
-  offset: boundedOffset.optional(),
-};
-
 export const localeInput = {
-  idioma: locale.optional(),
+  idioma: locale
+    .optional()
+    .describe(
+      "Idioma preferido para la respuesta del BCRA (es-AR o en-US). Su disponibilidad depende de cada endpoint.",
+    ),
 };

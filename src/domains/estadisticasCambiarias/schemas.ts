@@ -10,16 +10,40 @@ import {
 export const emptyFxInputSchema = z.object(localeInput).strict();
 
 export const fxQuotesSchema = z
-  .object({ fecha: isoDate.optional(), ...localeInput })
+  .object({
+    fecha: isoDate
+      .optional()
+      .describe(
+        "Fecha de cotización en formato ISO YYYY-MM-DD. Si se omite, devuelve la última disponible.",
+      ),
+    ...localeInput,
+  })
   .strict();
 
 export const fxQuoteByCurrencySchema = z
   .object({
-    codMoneda: currencyCode,
-    fechadesde: isoDate.optional(),
-    fechahasta: isoDate.optional(),
-    limit: z.number().int().safe().min(10).max(1_000).optional(),
-    offset: boundedOffset.optional(),
+    codMoneda: currencyCode.describe(
+      "Código ISO 4217 de 3 letras mayúsculas (ej. USD, EUR, BRL; ver get-bcra-fx-currencies).",
+    ),
+    fechadesde: isoDate
+      .optional()
+      .describe("Fecha de inicio de la serie cambiaria en formato ISO YYYY-MM-DD."),
+    fechahasta: isoDate
+      .optional()
+      .describe(
+        "Fecha de fin de la serie cambiaria en formato ISO YYYY-MM-DD (no anterior a fechadesde).",
+      ),
+    limit: z
+      .number()
+      .int()
+      .safe()
+      .min(10)
+      .max(1_000)
+      .optional()
+      .describe("Cantidad máxima de registros por página (10 a 1000)."),
+    offset: boundedOffset
+      .optional()
+      .describe("Desplazamiento inicial para paginación (entero >= 0)."),
     ...localeInput,
   })
   .strict()

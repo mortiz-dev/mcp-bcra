@@ -6,6 +6,11 @@
 
 Not on npm yet. The 2026-07-31 MCP v2 migration is included here, together with the answer-oriented tools prepared for the first manual publish.
 
+- Added optional `tasaEfectivaAnual` input (mutually exclusive with `tasaNominalAnual`) and `tasaEfectivaAnual` output on `get-bcra-tasa-real-plazo-fijo` for direct composition with `get-bcra-ranking-tasas`.
+- Enforced Modulo 11 check-digit validation on 11-digit CUIT/CUIL/CDI inputs.
+- Added MCP Resources (`bcra://catalog/divisas`, `bcra://catalog/entidades`, `bcra://catalog/principales-variables`), MCP Prompts (`comparar-plazo-fijo-vs-cer`, `resumen-macro-hoy`, `consulta-integral-cuit`), and a weekly `smoke:live` GitHub Actions workflow.
+- Added an opt-out bounded in-memory TTL cache (`BCRA_CACHE_TTL_MS`, default 5 minutes) with singleflight deduplication strictly for allowlisted public non-personal endpoints; `CentralDeDeudores` and reported-check queries are never cached.
+- Added partial degradation (`parcial`, `errores`) and fewer upstream round-trips to `get-bcra-snapshot-macro`, parallelized `get-bcra-tasa-real-plazo-fijo` while reusing the latest CER point, and reduced `get-bcra-ranking-tasas` payload size (`limit` default 25 and single-denomination responses kept at the root without duplicating into `rankings`).
 - Added `server.json` and `package.json` `mcpName` for the official MCP Registry. Publishing to npm and the registry stays manual.
 - Added answer-oriented tools for Transparencia rate rankings, the ex-post real rate of a fixed-term deposit, and a daily macro snapshot. Existing tool contracts are unchanged.
 - Rankings drop null and zero sort rates by default. Fixed-term rankings can filter the published `plazoMinimoInvertirDias` integer; that value is not a day count and is not translated. The macro snapshot reports observation age on every indicator. Policy-rate series 160 stays in place and is documented as discontinued upstream.

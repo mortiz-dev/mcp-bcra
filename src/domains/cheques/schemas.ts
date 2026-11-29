@@ -8,13 +8,22 @@ import {
 } from "../../shared/validation/common.js";
 
 export const clientIdSchema = z
-  .object({ clientId: cuitCuilCdi, ...localeInput })
+  .object({
+    clientId: cuitCuilCdi.describe(
+      "CUIT, CUIL o CDI de exactamente 11 dígitos numéricos sin guiones ni espacios (ej. 20123456786).",
+    ),
+    ...localeInput,
+  })
   .strict();
 export const emptyChequesInputSchema = z.object(localeInput).strict();
 export const reportedCheckSchema = z
   .object({
-    codigoEntidad: int32,
-    numeroCheque: chequeNumber,
+    codigoEntidad: int32.describe(
+      "Código numérico de entidad financiera publicado por el BCRA (ver get-bcra-entities).",
+    ),
+    numeroCheque: chequeNumber.describe(
+      "Número de cheque como cadena numérica de hasta 19 dígitos.",
+    ),
     ...localeInput,
   })
   .strict();

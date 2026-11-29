@@ -76,7 +76,7 @@ The figures come from public [BCRA APIs](https://www.bcra.gob.ar/BCRAyVos/catalo
 
 - Freshness: every macro indicator includes `fechaUltimaObservacion`, `diasDesdeUltimaObservacion` and `vigente` (true when the last point is at most 21 days old). Policy-rate series 160 stopped on 2025-07-10 and is not replaced.
 - Outliers: rankings drop rates outside a per-denomination fence (modified z-score 3.5). If the MAD is 0, the fence is Tukey's IQR, then a mean-absolute-deviation scale. A rate equal to the hard floor is `atipico`. Discarded rows come back in `valoresDescartados`.
-- Currency: loan rows use the published `denominacion`. Fixed-term rows leave that field empty, so the currency is inferred from `nombreCorto` and `nombreCompleto` (UVA, then dólar/USD/u$s, then euro/EUR/€, otherwise pesos) and marked `denominacionInferida: true`. Euros are never folded into pesos. A published value always wins. If that published value disagrees with the product name, the row stays in the published bucket and sets `posibleInconsistenciaDenominacion: true` with `motivoInconsistenciaDenominacion`. Cards have no currency field and are treated as pesos.
+- Currency: loan rows use the published `denominacion`. Fixed-term rows leave that field empty, so the currency is inferred from `nombreCorto` and `nombreCompleto` (UVA, then dólar/USD/u$s/u$d/us$, then euro/EUR/€, otherwise pesos) and marked `denominacionInferida: true`. Euros are never folded into pesos. A published value always wins. If that published value disagrees with the product name, the row stays in the published bucket and sets `posibleInconsistenciaDenominacion: true` with `motivoInconsistenciaDenominacion`. Cards have no currency field and are treated as pesos.
 - The fixed-term plazo filter is the integer BCRA publishes (live values 0–5), not a count of days.
 
 The rest of this file is the reference for parameters, formulas and local development.
@@ -87,9 +87,9 @@ Todas aceptan `idioma` opcional (`es-AR` o `en-US`). La disponibilidad efectiva 
 
 | Tool | Parámetros específicos |
 |---|---|
-| `get-bcra-client-central-deudores` | `clientId`: CUIT, CUIL o CDI de 11 dígitos |
-| `get-bcra-client-central-deudores-historical` | `clientId`: CUIT, CUIL o CDI de 11 dígitos |
-| `get-bcra-client-cheques-rechazados` | `clientId`: CUIT, CUIL o CDI de 11 dígitos |
+| `get-bcra-client-central-deudores` | `clientId`: CUIT, CUIL o CDI de 11 dígitos (con dígito verificador Módulo 11) |
+| `get-bcra-client-central-deudores-historical` | `clientId`: CUIT, CUIL o CDI de 11 dígitos (con dígito verificador Módulo 11) |
+| `get-bcra-client-cheques-rechazados` | `clientId`: CUIT, CUIL o CDI de 11 dígitos (con dígito verificador Módulo 11) |
 | `get-bcra-entities` | Sin parámetros específicos |
 | `get-bcra-cheque-denunciado` | `codigoEntidad`, `numeroCheque` numérico de hasta 19 caracteres |
 | `get-bcra-variables` | `idVariable`, `categoria`, `tipoSerie`, `periodicidad`, `unidadExpresion`, `limit`, `offset` opcionales |
@@ -100,8 +100,8 @@ Todas aceptan `idioma` opcional (`es-AR` o `en-US`). La disponibilidad efectiva 
 | `get-bcra-fx-quotes` | `fecha` opcional |
 | `get-bcra-fx-quote-by-currency` | `codMoneda`; `fechadesde`, `fechahasta`, `limit` (10–1000), `offset` opcionales |
 | `get-bcra-transparencia-producto` | `producto`; `codigoEntidad` opcional |
-| `get-bcra-ranking-tasas` | `producto` (`plazosFijos`, `prestamosPersonales`, `prestamosHipotecarios`, `prestamosPrendarios`, `tarjetas`); `modo` (`entidad` por defecto u `oferta`); `orden` (`asc` o `desc`); `buscar`, `limit` (1–500, default 100), `incluirTasasCero` (default `false`), `incluirValoresAtipicos` (default `false`) y `denominacion` (`pesos` por defecto, `uva`, `dolares`, `euros` o `todas`) opcionales. En plazos fijos, `plazoMinimoInvertirDesde` y `plazoMinimoInvertirHasta` opcionales |
-| `get-bcra-tasa-real-plazo-fijo` | `tasaNominalAnual` opcional; `desde`, `hasta` y `plazoDias` (1–3000) opcionales. Sin fechas, toma 30 días hasta el último CER |
+| `get-bcra-ranking-tasas` | `producto` (`plazosFijos`, `prestamosPersonales`, `prestamosHipotecarios`, `prestamosPrendarios`, `tarjetas`); `modo` (`entidad` por defecto u `oferta`); `orden` (`asc` o `desc`); `buscar`, `limit` (1–500, default 25), `incluirTasasCero` (default `false`), `incluirValoresAtipicos` (default `false`) y `denominacion` (`pesos` por defecto, `uva`, `dolares`, `euros` o `todas`) opcionales. En plazos fijos, `plazoMinimoInvertirDesde` y `plazoMinimoInvertirHasta` opcionales |
+| `get-bcra-tasa-real-plazo-fijo` | `tasaNominalAnual` (TNA) o `tasaEfectivaAnual` (TEA) opcionales y mutuamente excluyentes; `desde`, `hasta` y `plazoDias` (1–3000) opcionales. Sin fechas, toma 30 días hasta el último CER |
 | `get-bcra-snapshot-macro` | Sin parámetros específicos |
 
 Las fechas usan `YYYY-MM-DD`, deben existir en el calendario y el final no puede ser anterior al inicio. Los números son JSON numbers estrictos: no se convierten strings ni booleanos.
@@ -130,9 +130,9 @@ Estas tres tools no reemplazan a las de consulta: arman una respuesta a partir d
 
 Por defecto hay una fila por entidad (la oferta extrema según el orden) y el orden favorece al usuario: mayor TEA mínima en plazos fijos y menor costo en préstamos y tarjetas. `modo: "oferta"` lista cada producto publicado. Cada fila trae código y nombre de entidad, tasas, fecha de información y la ruta de origen. Cajas de ahorro y paquetes no entran: no tienen un campo de tasa.
 
-El ranking es de una sola denominación. El default es `pesos`. En préstamos, `pesos` es el texto publicado «Pesos», `uva` es «UVA», `dolares` acepta «Dólares estadounidenses» y «Dolares estadounidenses», y `euros` es «Euros». `denominacion: "todas"` no arma una lista mezclada: cada moneda va en `rankings` y `resultados` queda vacío. `limit` se aplica dentro de cada corte.
+El ranking es de una sola denominación. El default es `pesos`. En préstamos, `pesos` es el texto publicado «Pesos», `uva` es «UVA», `dolares` acepta «Dólares estadounidenses» y «Dolares estadounidenses», y `euros` es «Euros». En una sola denominación, los resultados van en la raíz (`resultados`, `limitesPlausibilidad`, `valoresDescartados`, `denominacionImplicita`) y `rankings` queda vacío para no duplicar filas. `denominacion: "todas"` no arma una lista mezclada: cada moneda va en `rankings` y `resultados` queda vacío. `limit` se aplica dentro de cada corte.
 
-En plazos fijos el campo `denominacion` viene vacío. Solo en ese caso la moneda se infiere de `nombreCorto` y `nombreCompleto`: si el texto tiene UVA, es uva; si no, si tiene dolar, dólar, USD o u$s, es dólares; si no, si tiene euro, euros, EUR o €, es euros; si no, es pesos. La fila lleva `denominacionInferida: true` y conserva el nombre que se usó. Una `denominacion` publicada gana y deja el flag en false. `ofertasDenominacionInferida` cuenta esas filas.
+En plazos fijos el campo `denominacion` viene vacío. Solo en ese caso la moneda se infiere de `nombreCorto` y `nombreCompleto`: si el texto tiene UVA, es uva; si no, si tiene dolar, dólar, USD, u$s, u$d o us$, es dólares; si no, si tiene euro, euros, EUR o €, es euros; si no, es pesos. La fila lleva `denominacionInferida: true` y conserva el nombre que se usó. Una `denominacion` publicada gana y deja el flag en false. `ofertasDenominacionInferida` cuenta esas filas.
 
 Si la publicada no coincide con el nombre (por ejemplo «Pesos» y un `nombreCorto` «UVA»), la fila sigue en el corte publicado y marca `posibleInconsistenciaDenominacion: true`, con el motivo en `motivoInconsistenciaDenominacion`. Un nombre sin moneda no genera esa marca.
 
@@ -142,7 +142,7 @@ Las tarjetas no traen `denominacion`, ni la API ni el PDF del régimen. El catá
 
 Por defecto se excluyen las ofertas cuyo campo de orden es nulo o cero (`excluyeTasasCero: true`). `incluirTasasCero: true` las vuelve a incluir. Un costo financiero distinto de cero se conserva aunque otra tasa de la misma fila sea 0. `ofertasSinTasa` cuenta las filas sin número en el campo de orden; `ofertasTasaCero` cuenta las que publican 0. Las tasas cero excluidas no se vuelven a contar en `ofertasFueraDePlazo`.
 
-Con lo que queda dentro de la denominación pedida, cada corte calcula un intervalo de plausibilidad y, por defecto, saca del ranking lo que cae afuera (`excluyeValoresAtipicos: true`). Esos valores no se ocultan: van en `valoresDescartados` de ese corte, con entidad, campo, valor y motivo. Si se pidió una sola denominación, los mismos campos se espejan en la raíz. `incluirValoresAtipicos: true` los devuelve en el ranking con `atipico: true` y deja `valoresDescartados` vacío. `limitesPlausibilidad` trae el intervalo del corte.
+Con lo que queda dentro de la denominación pedida, cada corte calcula un intervalo de plausibilidad y, por defecto, saca del ranking lo que cae afuera (`excluyeValoresAtipicos: true`). Esos valores no se ocultan: van en `valoresDescartados` de la raíz (para una sola denominación) o de cada corte en `rankings` (con `denominacion: "todas"`), con entidad, campo, valor y motivo. `incluirValoresAtipicos: true` los devuelve en el ranking con `atipico: true` y deja `valoresDescartados` vacío. `limitesPlausibilidad` trae el intervalo del corte.
 
 La regla es el z modificado de Iglewicz y Hoaglin (1993): una tasa positiva queda afuera cuando `|0,6745 · (x − mediana) / MAD| > 3,5`. La MAD es la mediana de las desviaciones absolutas. El grupo es la denominación pedida, así las dos grafías de dólares comparten una sola valla. Con menos de 8 tasas positivas no se usa el z y solo rigen las cotas fijas. Si hay 8 o más y la MAD es 0, porque una moda atada aplasta la mediana de los desvíos (pasa en los hipotecarios en pesos), la valla pasa a ser la de Tukey: de `Q1 − 1,5·IQR` a `Q3 + 1,5·IQR`, en la misma escala. Si el IQR también es 0, la escala es la desviación absoluta media respecto de la mediana, llevada a un equivalente de MAD con el factor normal `0,6745 / sqrt(2/π)`, y se vuelve a usar el corte 3,5. Solo un grupo sin ninguna dispersión queda en las cotas fijas. `limitesPlausibilidad.metodo` dice cuál corrió: `z-modificado`, `iqr`, `desviacion-media` o `cota`. En `mad` va esa dispersión, en la escala transformada (el logaritmo, para el CFT).
 
@@ -154,9 +154,9 @@ Ese entero no es una cantidad de días. El 2026-10-27 el catálogo vivo solo tra
 
 Los préstamos publican `plazoMaximoOtorgable` en meses, según ese PDF, y queda en `contexto`. Las tarjetas no publican plazo. Ninguno de los dos se filtra con el rango de plazos fijos.
 
-No hay filtro por tipo de entidad. Transparencia trae `codigoEntidad` y `descripcionEntidad`; el padrón `cheques/v1.0/entidades` trae `codigoEntidad` y `denominacion`. Ninguno publica clase, grupo o tipo. `buscar` compara el texto publicado (entidad y producto). No se infiere «banco» o «mutual» a partir del nombre.
+No hay filtro por tipo de entidad. Transparencia trae `codigoEntidad` y `descripcionEntidad`; el padrón `cheques/v1.0/entidades` trae `codigoEntidad` y `denominacion`. Ninguno publica clase, grupo o tipo. `buscar` compara el texto publicado (entidad y producto) sin distinguir mayúsculas ni tildes, después de calcular el intervalo de plausibilidad sobre la denominación completa. No se infiere «banco» o «mutual» a partir del nombre.
 
-`get-bcra-tasa-real-plazo-fijo` compara una TNA con la inflación del período medida por el CER (serie **30**, coeficiente de estabilización de referencia, diaria). Si no se pasa `tasaNominalAnual`, la TNA es la serie **12** (depósitos a 30 días en entidades financieras, nominal anual) en la fecha de inicio o el día hábil anterior. No usa BADLAR (serie 7) ni TAMAR (serie 44), que son tasas mayoristas, ni la inflación mensual (serie 27) o interanual (serie 28), porque no se alinean a un plazo arbitrario. La fórmula, con tasas de salida en porcentaje y base 365, es:
+`get-bcra-tasa-real-plazo-fijo` compara una TNA (o una TEA mediante `tasaEfectivaAnual`, por ejemplo tomada directo de `get-bcra-ranking-tasas` en plazos fijos) con la inflación del período medida por el CER (serie **30**, coeficiente de estabilización de referencia, diaria). `tasaNominalAnual` y `tasaEfectivaAnual` son mutuamente excluyentes; la respuesta incluye siempre tanto `tasaNominalAnual` como `tasaEfectivaAnual`. Si no se pasa ninguna tasa, la TNA es la serie **12** (depósitos a 30 días en entidades financieras, nominal anual) en la fecha de inicio o el día hábil anterior. No usa BADLAR (serie 7) ni TAMAR (serie 44), que son tasas mayoristas, ni la inflación mensual (serie 27) o interanual (serie 28), porque no se alinean a un plazo arbitrario. La fórmula con TNA, con tasas de salida en porcentaje y base 365, es:
 
 ```text
 tasa_nominal_del_periodo = (TNA / 100) * (dias / 365)
@@ -164,6 +164,8 @@ inflacion = CER(hasta) / CER(desde) - 1
 tasa_real_del_periodo = (1 + tasa_nominal_del_periodo) / (1 + inflacion) - 1
 tasa_real_anualizada = (1 + tasa_real_del_periodo) ^ (365 / dias) - 1
 ```
+
+Cuando se informa `tasaEfectivaAnual` (`fuenteNominal: "input-tea"`), se convierte la TEA al período `(1 + TEA / 100) ^ (dias / 365) - 1`, se deriva la TNA equivalente y se calcula la misma tasa real frente al CER.
 
 `get-bcra-snapshot-macro` devuelve último valor, valor anterior, variación absoluta, variación porcentual y serie de:
 
@@ -174,7 +176,7 @@ tasa_real_anualizada = (1 + tasa_real_del_periodo) ^ (365 / dias) - 1
 | Base monetaria | 15 | Saldo en millones de pesos, en Principales Variables |
 | Tasa de política monetaria | 160 | Única serie TNA con ese nombre. No está en Principales Variables |
 
-Cada indicador trae, siempre, `fechaUltimaObservacion` (la misma fecha que `ultimo.fecha`), `diasDesdeUltimaObservacion` (días de calendario entre esa fecha y `fechaConsulta`) y `vigente`. `vigente` es `true` cuando esa edad es de hasta 21 días. Si no lo es, `advertencia` explica el atraso.
+Cada indicador trae, siempre, `fechaUltimaObservacion` (la misma fecha que `ultimo.fecha`), `diasDesdeUltimaObservacion` (días de calendario entre esa fecha y `fechaConsulta`) y `vigente`. `vigente` es `true` cuando esa edad es de hasta 21 días. Si no lo es, `advertencia` explica el atraso. Si alguna serie falla pero al menos una responde, el snapshot degrada parcialmente: devuelve `parcial: true`, `null` en el indicador afectado y el detalle en `errores`. Si fallan las cuatro o se cancela la solicitud, la tool devuelve error.
 
 La serie 160 está discontinuada aguas arriba: el BCRA dejó de actualizarla el 2025-07-10. La tool sigue leyendo esa serie y no la sustituye por TAMAR, BADLAR ni pases. `vigente` sale de la fecha publicada; si el BCRA volviera a informarla, pasaría a `true` sin cambiar de serie. El tipo de cambio minorista es la serie 4 y no se usa como referencia oficial.
 
@@ -182,7 +184,20 @@ La serie 160 está discontinuada aguas arriba: el BCRA dejó de actualizarla el 
 
 `get-bcra-series-excel-catalog` lee el [listado XLSX oficial de variables de Series.xlsm](https://www.bcra.gob.ar/datos-monetarios-diarios/). Devuelve el identificador de API, descripción, tipo de serie, periodicidad, unidad y moneda, además de `sourceUrl`, `sourcePage`, `format`, `total` y `results`. `buscar` filtra la descripción sin distinguir mayúsculas; `idVariable` selecciona un identificador exacto. La paginación se aplica después de filtrar. Esta planilla es un **catálogo**, no contiene las observaciones históricas: para obtener valores use `get-bcra-var-hist` con el `idVariable` encontrado.
 
-El archivo se descarga en cada llamada desde una ruta fija de `www.bcra.gob.ar`. Se limita el tamaño de la respuesta y se rechaza una estructura de columnas inesperada con `UPSTREAM_SCHEMA_MISMATCH`. La planilla está en español; `idioma` solo se envía como preferencia HTTP y no traduce sus celdas. Esta integración acepta XLSX; los archivos históricos `.xls` y los libros `.xlsm` publicados por el BCRA requieren adaptadores y validaciones por documento antes de exponer sus datos.
+El archivo se descarga desde una ruta fija de `www.bcra.gob.ar` (cacheado en memoria según `BCRA_CACHE_TTL_MS`). Se limita el tamaño de la respuesta y se rechaza una estructura de columnas inesperada con `UPSTREAM_SCHEMA_MISMATCH`. La planilla está en español; `idioma` solo se envía como preferencia HTTP y no traduce sus celdas. Esta integración acepta XLSX; los archivos históricos `.xls` y los libros `.xlsm` publicados por el BCRA requieren adaptadores y validaciones por documento antes de exponer sus datos.
+
+### Resources y Prompts MCP
+
+Además de las 16 tools, el servidor expone catálogos de solo lectura y flujos guiados:
+
+- **Resources (`application/json`):**
+  - `bcra://catalog/divisas` — Maestro de códigos de moneda (ISO 4217).
+  - `bcra://catalog/entidades` — Padrón público de entidades financieras del BCRA.
+  - `bcra://catalog/principales-variables` — Catálogo de indicadores bajo la categoría `Principales Variables`.
+- **Prompts:**
+  - `comparar-plazo-fijo-vs-cer` (`denominacion` y `plazoDias` opcionales) — Combina `get-bcra-ranking-tasas` con `get-bcra-tasa-real-plazo-fijo` pasando `tasaEfectivaAnual`.
+  - `resumen-macro-hoy` — Flujo guiado sobre `get-bcra-snapshot-macro`.
+  - `consulta-integral-cuit` (`clientId` obligatorio) — Consulta situación actual, historial y cheques rechazados de un CUIT/CUIL/CDI válido.
 
 ## Contrato de respuesta
 
@@ -212,18 +227,19 @@ El único cliente HTTP compartido aplica:
 - Máximo de 4 requests concurrentes, 5 inicios por segundo y cola FIFO de 32.
 - Hasta 2 reintentos adicionales solo para GET con HTTP 429, 502, 503 o 504; respeta `Retry-After` y el deadline.
 - Validación Zod tanto de inputs como de la envoltura upstream `{status, metadata?, results}`.
-- Tools anotadas `readOnlyHint: true` y `openWorldHint: true` porque consultan un servicio externo.
+- Tools anotadas `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` y `openWorldHint: true` porque solo consultan un servicio externo.
 
 Variables operativas:
 
 | Variable | Default | Rango aceptado |
 |---|---:|---:|
-| `BCRA_HTTP_TIMEOUT_MS` | 15000 | 100–60000 |
+| `BCRA_HTTP_TIMEOUT_MS` | 30000 | 100–60000 |
 | `BCRA_HTTP_MAX_RESPONSE_BYTES` | 2097152 | 65536–10485760 |
 | `BCRA_HTTP_MAX_CONCURRENCY` | 4 | 1–16 |
 | `BCRA_HTTP_RATE_LIMIT_PER_SECOND` | 5 | 1–20 |
+| `BCRA_CACHE_TTL_MS` | 300000 | 0–3600000 |
 
-Los valores fuera de rango se ignoran y se usa el default seguro. Los límites son por proceso; varias instancias pueden compartir la misma IP y deben coordinar capacidad externamente.
+Los valores fuera de rango se ignoran y se usa el default seguro. `BCRA_CACHE_TTL_MS=0` desactiva la caché TTL en memoria (que aplica solo a endpoints públicos no personales y nunca cachea consultas de Central de Deudores ni cheques denunciados). Los límites son por proceso; varias instancias pueden compartir la misma IP y deben coordinar capacidad externamente.
 
 Este proyecto expone únicamente stdio local. Si se agrega un transporte HTTP remoto, debe incorporarse autenticación/autorización, validación de origen/host, TLS en el borde y límites distribuidos antes de exponerlo.
 
@@ -239,7 +255,7 @@ Cambios incompatibles:
 
 1. Requiere Node.js 22 o superior y usa los paquetes MCP v2 separados.
 2. Transparencia elimina `cuentasCorrientes` y `cajasSeguridad`, corrige las rutas oficiales, agrega `plazosFijos` y hace `codigoEntidad` opcional.
-3. `clientId` exige exactamente 11 dígitos; los campos numéricos ya no se convierten implícitamente.
+3. `clientId` exige exactamente 11 dígitos numéricos y dígito verificador Módulo 11 válido; los campos numéricos ya no se convierten implícitamente.
 4. Las fechas ahora se validan como fechas reales y los rangos invertidos fallan.
 5. Los límites y offsets están acotados.
 6. Los éxitos incorporan `structuredContent`; los errores se marcan con `isError: true`.
@@ -278,7 +294,7 @@ bun run audit
 bun run release:check
 ```
 
-`bun run smoke:live` realiza consultas públicas y no personales contra el BCRA, incluidos todos los productos de Transparencia. No forma parte del CI determinista.
+`bun run smoke:live` realiza consultas públicas y no personales contra el BCRA, incluidos todos los productos de Transparencia. No forma parte del CI determinista y corre semanalmente en [`.github/workflows/live-smoke.yml`](./.github/workflows/live-smoke.yml) (lunes 12:00 UTC / `workflow_dispatch`).
 
 Próximas incorporaciones recomendadas: leer series que el BCRA publica solo en XLS, empezando por los [préstamos UVA diarios y mensuales](https://www.bcra.gob.ar/prestamos-y-otros-activos-de-las-entidades-financieras/), con esquema explícito, unidad, período y fuente por observación. También conviene comparar periódicamente las series del catálogo XLSX con Estadísticas v4 para detectar IDs discontinuados o cambios de metadatos.
 
@@ -299,4 +315,4 @@ Se agrega `get-bcra-series-excel-catalog` sin modificar las tools existentes. Lo
 
 ## Migración: tools de respuesta
 
-Se agregan `get-bcra-ranking-tasas`, `get-bcra-tasa-real-plazo-fijo` y `get-bcra-snapshot-macro` sin modificar las tools existentes. Los clientes que muestren una lista fija deben incluirlas. Sus resultados no usan la envoltura `{status, results}`: traen la respuesta ya ordenada o calculada, con las series y los campos de tasa que se usaron. Siguen siendo de solo lectura y no consultan por CUIT/CUIL. El ranking excluye por defecto tasas nulas y cero del campo de orden, y ordena una sola denominación (`pesos` por defecto). `denominacion: "todas"` deja `resultados` vacío y separa cada moneda en `rankings`. En plazos fijos, la moneda vacía se infiere del nombre y la fila marca `denominacionInferida`. En préstamos, una fila sin `denominacion` no entra en pesos. Las tarjetas, que no publican el campo, se rankean como pesos con `implicita: true`. El snapshot informa `fechaUltimaObservacion`, `diasDesdeUltimaObservacion` y `vigente` en cada indicador. La serie 160 sigue siendo la tasa de política y está discontinuada aguas arriba.
+Se agregan `get-bcra-ranking-tasas`, `get-bcra-tasa-real-plazo-fijo` y `get-bcra-snapshot-macro` sin modificar las tools existentes. Los clientes que muestren una lista fija deben incluirlas. Sus resultados no usan la envoltura `{status, results}`: traen la respuesta ya ordenada o calculada, con las series y los campos de tasa que se usaron. Siguen siendo de solo lectura y no consultan por CUIT/CUIL. El ranking excluye por defecto tasas nulas y cero del campo de orden, y ordena una sola denominación (`pesos` por defecto, en la raíz con `denominacionImplicita` y `rankings: []`). `denominacion: "todas"` deja `resultados` vacío y separa cada moneda en `rankings`. En plazos fijos, la moneda vacía se infiere del nombre y la fila marca `denominacionInferida`. En préstamos, una fila sin `denominacion` no entra en pesos. Las tarjetas, que no publican el campo, se rankean como pesos con `implicita: true`. El snapshot informa `fechaUltimaObservacion`, `diasDesdeUltimaObservacion`, `vigente`, `parcial` y `errores` por indicador. La serie 160 sigue siendo la tasa de política y está discontinuada aguas arriba.

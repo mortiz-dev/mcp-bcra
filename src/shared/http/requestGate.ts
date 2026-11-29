@@ -55,6 +55,10 @@ export class RequestGate {
           const index = this.queue.indexOf(waiter);
           if (index >= 0) {
             this.queue.splice(index, 1);
+            if (this.queue.length === 0 && this.timer !== undefined) {
+              clearTimeout(this.timer);
+              this.timer = undefined;
+            }
             reject(this.cancelledError());
           }
         },
@@ -78,6 +82,7 @@ export class RequestGate {
           this.timer = undefined;
           this.drain();
         }, waitMs);
+        this.timer.unref?.();
       }
       return;
     }
